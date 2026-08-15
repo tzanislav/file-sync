@@ -237,3 +237,72 @@ The form uses direct path entry rather than a native folder picker because it is
 ### Development inventory reset
 
 `POST /api/development/reset-database` explicitly clears the current development inventory. It exists so cached development data cannot obscure a changed implementation. Each use is written to backend console and diagnostics logs.
+
+## Live inventory slice
+
+The next basic-app increment keeps the table of contents current after the first snapshot without introducing file delivery.
+
+### NAS connector behavior
+
+The connector uses one bounded, single-reader **inventory queue**. Its worker serializes four kinds of work:
+
+| Work item | Source | Result |
+| --- | --- | --- |
+| Full scan | Startup, **Scan now**, periodic reconciliation, watcher failure | Complete snapshot publication. |
+| Upsert | File/folder created or changed | Read the current filesystem entry and publish it. |
+| Delete | File/folder deleted | Mark the path, including known descendants, as absent. |
+| Rename | File/folder renamed | Update the path; a directory rename also moves its known descendants. |
+
+`FileSystemWatcher` watches the configured folder and its subfolders while the connector is running on Windows. Its events are treated as signals: the worker re-reads the affected path after a small settle delay so duplicate or early write events remain safe. A watcher error schedules a complete reconciliation scan and restarts the watcher.
+
+The full reconciliation interval, queue capacity, watcher buffer size, and event settle delay are all configured under `Inventory`. Full scans and individual updates share the same worker, so they cannot write inventory concurrently.
+
+### Operator view and proof
+
+The local dashboard now shows watcher state, watched folder, inventory queue depth/capacity, the last event, the most recent full scan, and the last inventory error. **Scan now** queues a full reconciliation through the same worker used by startup and periodic scans.
+
+For a manual proof, use the safe `SampleFiles` folder: create a file, edit it, rename it, and delete it. Confirm each change appears through `GET /api/files?storageNodeId=<node-id>`. Then use **Scan now** and confirm the dashboard records `Manual local dashboard scan` as the last reconciliation.
+
+## Web browse slice
+
+The React web app now provides a small file-browser screen, still without request or delivery actions:
+
+1. It lists NAS Agents known to the web backend and automatically selects the first node.
+2. It loads that node's published table of contents through `GET /api/files?storageNodeId=<node-id>`.
+3. It renders the flat relative-path data as folders and direct child entries, with clickable folder navigation and breadcrumbs.
+4. It refreshes the catalog every two seconds and provides **Refresh now** for an immediate status/catalog reload.
+5. It shows browser-side failures and status/catalog actions in the diagnostics view and browser console.
+
+Only folders can be opened at this stage. Files show their name, size, and last-modified time; thumbnail generation, transfer workers, and delivery remain outside this slice.
+
+## Download request-dispatch slice
+
+The **Download** button now proves the request-routing path without delivering any file bytes:
+
+1. The React app posts the selected published file's storage node and relative path to `POST /api/download-requests`.
+2. The backend confirms that the path currently represents an existing file (not a folder), then creates a persisted request with state `Requested`.
+3. The backend routes `QueueDownloadRequest` to the selected connected NAS Agent through SignalR and records the short-lived `Accepted` state.
+4. The NAS Agent creates a local `QueuedDownloadJob` in its bounded transfer queue and returns its local job ID.
+5. The backend changes the persisted request to `Queued`; the React request table and local connector dashboard both display that state and job ID.
+
+At this point, there was deliberately no transfer worker, file read, S3 upload, direct stream, retry, or browser download. The later local dashboard reset removes pending development jobs and requests cancellation of active work; `POST /api/development/reset-database` clears persisted development requests and inventory.
+
+## S3 delivery slice
+
+The web app's **Clear queue and request history** control is a coordinated reset for a selected connected NAS node. It tells the connector to cancel its active upload and remove pending work, then deletes that node's persisted request records. It deliberately leaves already completed S3 objects alone. The local connector dashboard reset performs only the local cancellation and queue-removal portion.
+
+### Reusing a current S3 upload
+
+When **Download** is selected, the web backend compares the current inventory file size and last-modified UTC value with the source values saved when an earlier upload completed. A matching Ready record is reused immediately; otherwise the connector uploads the file. The connector rejects a just-finished upload if the NAS file changed while it was being read, so that object is not reused. The web backend then reads the completed S3 object and streams it to the browser as an attachment.
+
+The connector now has one dedicated transfer worker, separate from its inventory worker. It takes queued download jobs in first-in, first-out order and performs this flow:
+
+1. Resolve the requested relative path against the connector's current target folder and check that it still exists.
+2. Send `Uploading` to the web backend, including the file's total byte count.
+3. Upload the file through AWS's .NET S3 transfer utility.
+4. Store the object at `<S3:KeyPrefix>/<StorageNodeId>/<RelativePath>`.
+5. Send `Ready` with the object key and byte count; the web backend later streams that object to the browser as a download. Send `Failed` with a diagnostic message when delivery cannot complete.
+
+The web database and React request list display `Uploading`, `Ready`, and `Failed`. The connector dashboard displays the active upload's file and byte counts alongside the queue depth and most recent object key.
+
+S3 settings are read from the connector's ignored `appsettings.Local.json` `S3` section. Standard process-environment fallbacks named `FILE_SERVER_AWS_ACCESS_KEY_ID`, `FILE_SERVER_AWS_SECRET_ACCESS_KEY`, `FILE_SERVER_AWS_REGION`, `FILE_SERVER_BUCKET_NAME`, `FILE_SERVER_S3_PREFIX`, and `FILE_SERVER_PUBLIC_BASE_URL` are also supported. The connector does not automatically read a `.env` file.

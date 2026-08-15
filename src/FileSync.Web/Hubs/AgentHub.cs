@@ -11,17 +11,20 @@ public sealed class AgentHub : Hub
 {
     private readonly ConnectedAgentRegistry _agentRegistry;
     private readonly InventoryRepository _inventoryRepository;
+    private readonly FileRequestService _fileRequestService;
     private readonly BackendLogStore _logStore;
     private readonly ILogger<AgentHub> _logger;
 
     public AgentHub(
         ConnectedAgentRegistry agentRegistry,
         InventoryRepository inventoryRepository,
+        FileRequestService fileRequestService,
         BackendLogStore logStore,
         ILogger<AgentHub> logger)
     {
         _agentRegistry = agentRegistry;
         _inventoryRepository = inventoryRepository;
+        _fileRequestService = fileRequestService;
         _logStore = logStore;
         _logger = logger;
     }
@@ -56,6 +59,29 @@ public sealed class AgentHub : Hub
         var acknowledgement = await _inventoryRepository.ReplaceSnapshotAsync(snapshot, Context.ConnectionAborted);
         LogInformation(
             $"Inventory snapshot from {acknowledgement.StorageNodeId} persisted with {acknowledgement.PublishedEntryCount} entries.");
+        return acknowledgement;
+    }
+
+    /// <summary>
+    /// Applies one current filesystem change without replacing the rest of the table of contents.
+    /// </summary>
+    public async Task<InventoryChangeAcknowledgement> PublishInventoryChange(
+        InventoryChangePublication change)
+    {
+        var acknowledgement = await _inventoryRepository.ApplyChangeAsync(change, Context.ConnectionAborted);
+        LogInformation(
+            $"Inventory {acknowledgement.ChangeKind} from {acknowledgement.StorageNodeId} applied to {acknowledgement.AppliedEntryCount} entries.");
+        return acknowledgement;
+    }
+
+    /// <summary>
+    /// Persists a delivery state sent by the NAS connector while it processes one queued download.
+    /// </summary>
+    public async Task<DownloadRequestProgressAcknowledgement> PublishDownloadProgress(
+        DownloadRequestProgressMessage progress)
+    {
+        var acknowledgement = await _fileRequestService.ApplyProgressAsync(progress, Context.ConnectionAborted);
+        LogInformation($"Download request {acknowledgement.RequestId} progress updated to {acknowledgement.State}.");
         return acknowledgement;
     }
 

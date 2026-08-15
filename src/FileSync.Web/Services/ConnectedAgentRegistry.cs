@@ -80,4 +80,24 @@ public sealed class ConnectedAgentRegistry
                 .ToArray();
         }
     }
+
+    /// <summary>
+    /// Finds the active SignalR connection for one currently connected NAS node.
+    /// </summary>
+    public bool TryGetConnectedConnectionId(string storageNodeId, out string connectionId)
+    {
+        lock (_syncRoot)
+        {
+            if (_agentsByStorageNodeId.TryGetValue(storageNodeId, out var agent) &&
+                agent.ConnectionState == AgentConnectionState.Connected &&
+                agent.ConnectionId is not null)
+            {
+                connectionId = agent.ConnectionId;
+                return true;
+            }
+        }
+
+        connectionId = string.Empty;
+        return false;
+    }
 }

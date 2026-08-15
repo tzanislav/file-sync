@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore;
 namespace FileSync.Web.Controllers;
 
 /// <summary>
-/// Provides explicit reset controls for development-only inventory data.
+/// Provides explicit reset controls for development-only inventory and request data.
 /// </summary>
 [ApiController]
 [Route("api/development/reset-database")]
@@ -27,15 +27,16 @@ public sealed class DevelopmentResetController : ControllerBase
     }
 
     /// <summary>
-    /// Clears the development table of contents so a later scan can rebuild it from scratch.
+    /// Clears development inventory and download requests so later scans/tests can rebuild them from scratch.
     /// </summary>
     [HttpPost]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     public async Task<IActionResult> ResetInventory(CancellationToken cancellationToken)
     {
+        var removedRequestCount = await _database.FileRequests.ExecuteDeleteAsync(cancellationToken);
         var removedFileCount = await _database.FileEntries.ExecuteDeleteAsync(cancellationToken);
         var removedStorageNodeCount = await _database.StorageNodes.ExecuteDeleteAsync(cancellationToken);
-        var message = $"Development inventory reset removed {removedFileCount} file entries and {removedStorageNodeCount} storage nodes.";
+        var message = $"Development reset removed {removedRequestCount} download requests, {removedFileCount} file entries, and {removedStorageNodeCount} storage nodes.";
 
         _logger.LogInformation("{Message}", message);
         _logStore.Add("Information", nameof(DevelopmentResetController), message);

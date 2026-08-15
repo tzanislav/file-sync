@@ -13,5 +13,7 @@
 appsettings.Local.json
 *.log
 App_Data/
+.build-verification/
+scripts/.logs/
 
 *.env

@@ -1,4 +1,10 @@
-import type { ConnectedAgent, DiagnosticLogEntry } from '../types'
+import type {
+  ConnectedAgent,
+  DiagnosticLogEntry,
+  DownloadRequestResetResult,
+  PublishedDownloadRequest,
+  PublishedFileEntry,
+} from '../types'
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 
@@ -10,11 +16,56 @@ export function getBackendLogs(): Promise<DiagnosticLogEntry[]> {
   return getJson<DiagnosticLogEntry[]>('/api/logs')
 }
 
+export function getFiles(storageNodeId: string): Promise<PublishedFileEntry[]> {
+  const query = new URLSearchParams({ storageNodeId })
+  return getJson<PublishedFileEntry[]>(`/api/files?${query.toString()}`)
+}
+
+export function getDownloadRequests(storageNodeId: string): Promise<PublishedDownloadRequest[]> {
+  const query = new URLSearchParams({ storageNodeId })
+  return getJson<PublishedDownloadRequest[]>(`/api/download-requests?${query.toString()}`)
+}
+
+export function createDownloadRequest(
+  storageNodeId: string,
+  relativePath: string,
+): Promise<PublishedDownloadRequest> {
+  return postJson<PublishedDownloadRequest>('/api/download-requests', {
+    storageNodeId,
+    relativePath,
+  })
+}
+
+export function clearDownloadRequests(storageNodeId: string): Promise<DownloadRequestResetResult> {
+  return postJson<DownloadRequestResetResult>('/api/download-requests/reset', {
+    storageNodeId,
+  })
+}
+
+export function getDownloadUrl(requestId: string): string {
+  return apiBaseUrl + '/api/downloads/' + encodeURIComponent(requestId)
+}
+
 async function getJson<T>(path: string): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`)
 
   if (!response.ok) {
     throw new Error(`${path} returned HTTP ${response.status}.`)
+  }
+
+  return response.json() as Promise<T>
+}
+
+async function postJson<T>(path: string, body: object): Promise<T> {
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+  if (!response.ok) {
+    const responseText = await response.text()
+    throw new Error(responseText || `${path} returned HTTP ${response.status}.`)
   }
 
   return response.json() as Promise<T>

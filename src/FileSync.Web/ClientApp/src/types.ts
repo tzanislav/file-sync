@@ -16,3 +16,44 @@ export interface DiagnosticLogEntry {
   component: string
   message: string
 }
+
+export interface PublishedFileEntry {
+  storageNodeId: string
+  relativePath: string
+  name: string
+  isDirectory: boolean
+  sizeBytes: number | null
+  lastModifiedUtc: string
+  lastScannedUtc: string
+  exists: boolean
+}
+
+export type DownloadRequestStatus = 'Requested' | 'Accepted' | 'Queued' | 'Uploading' | 'Ready' | 'Failed'
+
+export interface PublishedDownloadRequest {
+  requestId: string
+  storageNodeId: string
+  relativePath: string
+  fileName: string
+  status: DownloadRequestStatus
+  requestedUtc: string
+  acceptedUtc: string | null
+  queuedUtc: string | null
+  uploadStartedUtc: string | null
+  completedUtc: string | null
+  bytesTransferred: number | null
+  totalBytes: number | null
+  connectorJobId: string | null
+  objectKey: string | null
+  deliveryUrl: string | null
+  failureMessage: string | null
+}
+
+export interface DownloadRequestResetResult {
+  isCleared: boolean
+  errorMessage: string | null
+  removedRequestCount: number
+  removedQueuedJobCount: number
+  activeJobCancellationRequested: boolean
+  resetUtc: string | null
+}

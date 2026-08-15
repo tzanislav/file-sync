@@ -57,7 +57,7 @@ The initial system has derived data that can become stale while the design evolv
 | Cache or state | Reset behavior |
 | --- | --- |
 | NAS thumbnail cache | Delete cached thumbnail files and thumbnail database records; future requests regenerate them. |
-| NAS in-memory job queues | Clear queued, not-yet-running jobs. Running jobs are allowed to finish or be stopped during an explicit agent restart. |
+| NAS in-memory job queues | Clear pending jobs and request cancellation of the active job during an explicit queue reset. |
 | NAS inventory publication | Mark the published inventory stale and run a full reconciliation scan. |
 | Web-app client cache | Clear local browser/app state and reload current data from the backend. |
 | Development database data | Provide an explicit development-only reset that clears test inventory, requests, and related derived records. |

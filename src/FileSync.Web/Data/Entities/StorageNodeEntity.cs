@@ -10,4 +10,6 @@ public sealed class StorageNodeEntity
     public DateTime LastInventoryScanUtc { get; set; }
 
     public List<FileEntryEntity> FileEntries { get; set; } = [];
+
+    public List<FileRequestEntity> FileRequests { get; set; } = [];
 }
