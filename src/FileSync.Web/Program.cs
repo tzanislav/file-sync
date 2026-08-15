@@ -2,10 +2,28 @@ using FileSync.Web.Configuration;
 using FileSync.Web.Data;
 using FileSync.Web.Hubs;
 using FileSync.Web.Services;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
+
+var firebaseProjectId = builder.Configuration["FIREBASE_PROJECT_ID"];
+
+if (string.IsNullOrWhiteSpace(firebaseProjectId))
+{
+    throw new InvalidOperationException(
+        "The FIREBASE_PROJECT_ID environment variable is required to protect browser API access.");
+}
+
+var connectorKey = builder.Configuration["FILE_SERVER_CONNECTOR_KEY"];
+
+if (string.IsNullOrWhiteSpace(connectorKey))
+{
+    throw new InvalidOperationException(
+        "The FILE_SERVER_CONNECTOR_KEY environment variable is required to start the web backend.");
+}
 
 // Local S3 overrides stay outside source control. Process environment values remain
 // the final override so the development launcher can load them from .env.
@@ -22,6 +40,42 @@ builder.Logging.AddSimpleConsole(options =>
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options =>
+    {
+        options.Authority = $"https://securetoken.google.com/{firebaseProjectId}";
+        options.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = $"https://securetoken.google.com/{firebaseProjectId}",
+            ValidateAudience = true,
+            ValidAudience = firebaseProjectId,
+            ValidateLifetime = true,
+        };
+    });
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy("FirebaseUser", policy =>
+    {
+        policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+        policy.RequireAuthenticatedUser();
+    });
+});
+
+var allowedBrowserOrigins = GetAllowedBrowserOrigins(builder.Configuration["FILE_SYNC_ALLOWED_ORIGINS"]);
+builder.Services.AddCors(options =>
+{
+    options.AddPolicy("FileSyncBrowser", policy =>
+    {
+        if (allowedBrowserOrigins.Length > 0)
+        {
+            policy.WithOrigins(allowedBrowserOrigins)
+                .AllowAnyHeader()
+                .AllowAnyMethod();
+        }
+    });
+});
 // A bounded 500-entry scan batch can exceed SignalR's 32 KiB default when it contains
 // long NAS paths. This remains far below a complete-catalog snapshot while supporting
 // the scan protocol's configured batch size.
@@ -43,6 +97,7 @@ builder.Services.AddOptions<S3Options>()
             : options.KeyPrefix;
     });
 builder.Services.AddSingleton<ConnectedAgentRegistry>();
+builder.Services.AddSingleton(new ConnectorAuthenticationService(connectorKey));
 builder.Services.AddSingleton<BackendLogStore>();
 builder.Services.AddScoped<InventoryRepository>();
 builder.Services.AddScoped<FileCatalogService>();
@@ -66,7 +121,13 @@ await using (var scope = app.Services.CreateAsyncScope())
     }
 }
 
-app.MapControllers();
+app.UseCors("FileSyncBrowser");
+app.UseAuthentication();
+app.UseAuthorization();
+
+// The browser-facing catalog, delivery, and diagnostic APIs require a Firebase user.
+// The NAS connector hub deliberately keeps its existing connector-key registration flow.
+app.MapControllers().RequireAuthorization("FirebaseUser");
 app.MapHub<AgentHub>("/hubs/agent");
 
 var startupLogger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
@@ -85,3 +146,28 @@ app.Lifetime.ApplicationStopping.Register(() =>
 });
 
 app.Run();
+
+static string[] GetAllowedBrowserOrigins(string? configuredOrigins)
+{
+    if (string.IsNullOrWhiteSpace(configuredOrigins))
+    {
+        return ["http://localhost:5173"];
+    }
+
+    return configuredOrigins
+        .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Select(origin =>
+        {
+            if (!Uri.TryCreate(origin, UriKind.Absolute, out var parsedOrigin) ||
+                parsedOrigin.Scheme is not ("http" or "https") ||
+                !string.Equals(origin, parsedOrigin.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"FILE_SYNC_ALLOWED_ORIGINS must contain HTTP(S) origins without paths: {origin}");
+            }
+
+            return parsedOrigin.GetLeftPart(UriPartial.Authority);
+        })
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+}

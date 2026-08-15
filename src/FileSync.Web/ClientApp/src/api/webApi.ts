@@ -5,6 +5,7 @@ import type {
   PublishedFolderPage,
   PublishedDownloadRequest,
 } from '../types'
+import { getFirebaseIdToken } from '../firebase'
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
 
@@ -59,12 +60,22 @@ export function cancelDownloadRequest(requestId: string): Promise<PublishedDownl
   return postJson<PublishedDownloadRequest>(`/api/download-requests/${encodeURIComponent(requestId)}/cancel`, {})
 }
 
-export function getDownloadUrl(requestId: string): string {
-  return apiBaseUrl + '/api/downloads/' + encodeURIComponent(requestId)
+export async function downloadCompletedFile(requestId: string): Promise<Blob> {
+  const response = await fetch(`${apiBaseUrl}/api/downloads/${encodeURIComponent(requestId)}`, {
+    headers: await getAuthenticationHeaders(),
+  })
+
+  if (!response.ok) {
+    throw new Error(`/api/downloads/${requestId} returned HTTP ${response.status}.`)
+  }
+
+  return response.blob()
 }
 
 async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(`${apiBaseUrl}${path}`)
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    headers: await getAuthenticationHeaders(),
+  })
 
   if (!response.ok) {
     throw new Error(`${path} returned HTTP ${response.status}.`)
@@ -76,7 +87,10 @@ async function getJson<T>(path: string): Promise<T> {
 async function postJson<T>(path: string, body: object): Promise<T> {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...await getAuthenticationHeaders(),
+    },
     body: JSON.stringify(body),
   })
 
@@ -86,4 +100,8 @@ async function postJson<T>(path: string, body: object): Promise<T> {
   }
 
   return response.json() as Promise<T>
+}
+
+async function getAuthenticationHeaders(): Promise<Record<string, string>> {
+  return { Authorization: `Bearer ${await getFirebaseIdToken()}` }
 }

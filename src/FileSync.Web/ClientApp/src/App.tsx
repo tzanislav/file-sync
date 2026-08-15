@@ -3,10 +3,10 @@ import {
   cancelDownloadRequest,
   clearDownloadRequests,
   createDownloadRequest,
+  downloadCompletedFile,
   getAgents,
   getBackendLogs,
   getCatalogStorageNodes,
-  getDownloadUrl,
   getDownloadRequests,
   getFolderPage,
 } from './api/webApi'
@@ -15,7 +15,9 @@ import './App.css'
 
 const rootFolderPath = ''
 
-function startBrowserDownload(deliveryUrl: string, fileName: string) {
+async function startBrowserDownload(requestId: string, fileName: string) {
+  const file = await downloadCompletedFile(requestId)
+  const deliveryUrl = URL.createObjectURL(file)
   const downloadLink = document.createElement('a')
   downloadLink.href = deliveryUrl
   downloadLink.download = fileName
@@ -23,6 +25,11 @@ function startBrowserDownload(deliveryUrl: string, fileName: string) {
   document.body.appendChild(downloadLink)
   downloadLink.click()
   downloadLink.remove()
+  URL.revokeObjectURL(deliveryUrl)
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : 'Unknown error.'
 }
 
 function App() {
@@ -359,8 +366,9 @@ function App() {
           void refreshCatalog(selectedStorageNodeId, currentFolderPath)
         }
 
-        startBrowserDownload(getDownloadUrl(request.requestId), request.fileName)
-        addFrontendLog('Information', 'S3 upload completed and the browser download started for ' + request.relativePath + '.')
+        void startBrowserDownload(request.requestId, request.fileName)
+          .then(() => addFrontendLog('Information', 'S3 upload completed and the browser download started for ' + request.relativePath + '.'))
+          .catch((error) => addFrontendLog('Error', 'The completed download could not be started: ' + getErrorMessage(error)))
       } else if (request.status === 'Failed' || request.status === 'Cancelled') {
         browserDownloadsAwaitingCompletionRef.current.delete(request.requestId)
         const reason = request.status === 'Cancelled' ? 'was cancelled' : 'failed'
@@ -415,7 +423,8 @@ function App() {
       if (request.status === 'Ready') {
         setCatalogEntries((currentEntries) => currentEntries.map((currentEntry) =>
           currentEntry.relativePath === entry.relativePath ? { ...currentEntry, isCached: true } : currentEntry))
-        startBrowserDownload(getDownloadUrl(request.requestId), request.fileName)
+        void startBrowserDownload(request.requestId, request.fileName)
+          .catch((error) => addFrontendLog('Error', 'The completed download could not be started: ' + getErrorMessage(error)))
         message = 'Reused the current S3 upload and started the browser download for ' + entry.relativePath + '.'
       } else if (request.status === 'Failed') {
         message = 'Download request for ' + entry.relativePath + ' was recorded as failed: ' +
@@ -728,7 +737,14 @@ function App() {
                           <td>{formatTransferProgress(request.bytesTransferred, request.totalBytes)}</td>
                           <td>
                             {request.status === 'Ready' && request.objectKey ? (
-                              <a className="delivery-link" href={getDownloadUrl(request.requestId)} download={request.fileName}>Download file</a>
+                              <button
+                                type="button"
+                                className="delivery-link"
+                                onClick={() => void startBrowserDownload(request.requestId, request.fileName)
+                                  .catch((error) => addFrontendLog('Error', 'The completed download could not be started: ' + getErrorMessage(error)))}
+                              >
+                                Download file
+                              </button>
                             ) : (
                               request.objectKey ?? '-'
                             )}

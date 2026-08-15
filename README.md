@@ -6,6 +6,10 @@ The backend and browser application that accepts NAS connector connections and d
 
 The basic web backend hosts the SignalR hub at `http://localhost:5000/hubs/agent`. It keeps connected NAS Agents in memory and exposes them through `GET /api/agents`.
 
+Set `FILE_SERVER_CONNECTOR_KEY` in the backend `.env` to a long, static secret. The connector must use the same value when it registers a new SignalR connection; it is not sent with later hub calls.
+
+Set `FIREBASE_PROJECT_ID` to the Firebase project used by Adimari. Every `/api/*` endpoint requires a valid Firebase ID token; the NAS connector hub at `/hubs/agent` remains authenticated only by its existing connector registration key. `FILE_SYNC_ALLOWED_ORIGINS` is a comma-separated allow-list for browsers that call the API from another origin. A reverse proxy may instead serve File Sync under the same Adimari origin.
+
 The inventory slice persists bounded full-scan batches and incremental watcher changes to the local development SQLite database. A scan is reconciled only after the connector explicitly completes it, so an interrupted scan never hides unseen files. Read the current table of contents through `GET /api/files?storageNodeId=<node-id>`. Clear development inventory with `POST /api/development/reset-database`. The catalog-paging schema now uses EF migrations; after updating from the earlier development schema, call `POST /api/development/reset-database?rebuildSchema=true` once, then reseed or let the connector publish a fresh inventory.
 
 ## Folder paging API
@@ -84,3 +88,19 @@ Stop the three development services with the matching script:
 ```
 
 It only stops listeners on the normal File Sync ports when their process command line looks like the expected backend, Vite frontend, or NAS connector. Use `-WhatIf` to preview the result. `-Force` overrides that command-line check and should only be used after you have confirmed the process ID.
+
+## Start Adimari and File Sync together
+
+When `adimari-project` and `file-sync-connector` are sibling folders of this repository, start the full local environment with:
+
+```powershell
+& '.\scripts\Start-AdimariFileSyncDevelopment.ps1'
+```
+
+It starts Adimari on ports `5001` (backend) and `5173` (frontend), File Sync on ports `5000` (API) and `5174` (diagnostics), and the NAS connector dashboard on `5080`. The Adimari frontend proxies `/file-sync-api/*` to the File Sync API during development. Stop only these combined services with:
+
+```powershell
+& '.\scripts\Stop-AdimariFileSyncDevelopment.ps1'
+```
+
+Both scripts protect unexpected listeners by checking their command line first; use `-WhatIf` on the stop script to preview its action.

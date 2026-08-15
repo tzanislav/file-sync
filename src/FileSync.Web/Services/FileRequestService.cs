@@ -346,6 +346,7 @@ public sealed class FileRequestService
     /// </summary>
     public async Task<DownloadRequestProgressAcknowledgement> ApplyProgressAsync(
         DownloadRequestProgressMessage progress,
+        string storageNodeId,
         CancellationToken cancellationToken)
     {
         var request = await _database.FileRequests.SingleOrDefaultAsync(
@@ -361,6 +362,11 @@ public sealed class FileRequestService
                 progress.RequestId,
                 progress.State,
                 DateTimeOffset.UtcNow);
+        }
+
+        if (!string.Equals(request.StorageNodeId, storageNodeId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("A connector cannot publish progress for another storage node's request.");
         }
 
         if (request.Status == DownloadRequestStatus.Cancelled)

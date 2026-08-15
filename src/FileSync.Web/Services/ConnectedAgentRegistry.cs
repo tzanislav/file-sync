@@ -100,4 +100,15 @@ public sealed class ConnectedAgentRegistry
         connectionId = string.Empty;
         return false;
     }
+
+    /// <summary>
+    /// Finds the storage node that authenticated on a hub connection.
+    /// </summary>
+    public bool TryGetStorageNodeId(string connectionId, out string storageNodeId)
+    {
+        lock (_syncRoot)
+        {
+            return _storageNodeIdsByConnectionId.TryGetValue(connectionId, out storageNodeId!);
+        }
+    }
 }

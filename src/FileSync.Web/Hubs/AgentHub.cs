@@ -10,6 +10,7 @@ namespace FileSync.Web.Hubs;
 public sealed class AgentHub : Hub
 {
     private readonly ConnectedAgentRegistry _agentRegistry;
+    private readonly ConnectorAuthenticationService _connectorAuthentication;
     private readonly InventoryRepository _inventoryRepository;
     private readonly FileRequestService _fileRequestService;
     private readonly BackendLogStore _logStore;
@@ -17,12 +18,14 @@ public sealed class AgentHub : Hub
 
     public AgentHub(
         ConnectedAgentRegistry agentRegistry,
+        ConnectorAuthenticationService connectorAuthentication,
         InventoryRepository inventoryRepository,
         FileRequestService fileRequestService,
         BackendLogStore logStore,
         ILogger<AgentHub> logger)
     {
         _agentRegistry = agentRegistry;
+        _connectorAuthentication = connectorAuthentication;
         _inventoryRepository = inventoryRepository;
         _fileRequestService = fileRequestService;
         _logStore = logStore;
@@ -41,6 +44,12 @@ public sealed class AgentHub : Hub
     /// </summary>
     public AgentRegisteredAcknowledgement RegisterAgent(AgentRegistration registration)
     {
+        if (!_connectorAuthentication.IsValid(registration.ConnectionKey))
+        {
+            LogInformation($"NAS Agent registration was rejected on connection {Context.ConnectionId}.");
+            throw new HubException("Agent registration was rejected.");
+        }
+
         var agent = _agentRegistry.Register(Context.ConnectionId, registration);
         LogInformation($"NAS Agent {agent.StorageNodeId} ({agent.AgentName}) registered on connection {Context.ConnectionId}.");
 
@@ -56,6 +65,7 @@ public sealed class AgentHub : Hub
     public async Task<InventoryScanStartedAcknowledgement> StartInventoryScan(
         InventoryScanStartPublication publication)
     {
+        EnsureRegisteredFor(publication.StorageNodeId);
         var acknowledgement = await _inventoryRepository.StartScanAsync(publication, Context.ConnectionAborted);
         LogInformation($"Inventory scan {acknowledgement.ScanId} started for {acknowledgement.StorageNodeId}.");
         return acknowledgement;
@@ -67,6 +77,7 @@ public sealed class AgentHub : Hub
     public async Task<InventoryScanBatchAcknowledgement> PublishInventoryScanBatch(
         InventoryScanBatchPublication publication)
     {
+        EnsureRegisteredFor(publication.StorageNodeId);
         var acknowledgement = await _inventoryRepository.PublishScanBatchAsync(publication, Context.ConnectionAborted);
         LogInformation(
             $"Inventory scan {acknowledgement.ScanId} batch {acknowledgement.BatchNumber} from {acknowledgement.StorageNodeId} persisted; {acknowledgement.PublishedEntryCount} entries observed.");
@@ -79,6 +90,7 @@ public sealed class AgentHub : Hub
     public async Task<InventoryScanCompletedAcknowledgement> CompleteInventoryScan(
         InventoryScanCompletionPublication publication)
     {
+        EnsureRegisteredFor(publication.StorageNodeId);
         var acknowledgement = await _inventoryRepository.CompleteScanAsync(publication, Context.ConnectionAborted);
         LogInformation(
             $"Inventory scan {acknowledgement.ScanId} for {acknowledgement.StorageNodeId} completed with {acknowledgement.PublishedEntryCount} entries and {acknowledgement.MarkedDeletedEntryCount} deletions.");
@@ -91,6 +103,7 @@ public sealed class AgentHub : Hub
     public async Task<InventoryChangeAcknowledgement> PublishInventoryChange(
         InventoryChangePublication change)
     {
+        EnsureRegisteredFor(change.StorageNodeId);
         var acknowledgement = await _inventoryRepository.ApplyChangeAsync(change, Context.ConnectionAborted);
         LogInformation(
             $"Inventory {acknowledgement.ChangeKind} from {acknowledgement.StorageNodeId} applied to {acknowledgement.AppliedEntryCount} entries.");
@@ -103,7 +116,8 @@ public sealed class AgentHub : Hub
     public async Task<DownloadRequestProgressAcknowledgement> PublishDownloadProgress(
         DownloadRequestProgressMessage progress)
     {
-        var acknowledgement = await _fileRequestService.ApplyProgressAsync(progress, Context.ConnectionAborted);
+        var storageNodeId = GetRegisteredStorageNodeId();
+        var acknowledgement = await _fileRequestService.ApplyProgressAsync(progress, storageNodeId, Context.ConnectionAborted);
         LogInformation($"Download request {acknowledgement.RequestId} progress updated to {acknowledgement.State}.");
         return acknowledgement;
     }
@@ -130,5 +144,25 @@ public sealed class AgentHub : Hub
     {
         _logger.LogInformation("{Message}", message);
         _logStore.Add("Information", nameof(AgentHub), message);
+    }
+
+    private void EnsureRegisteredFor(string storageNodeId)
+    {
+        var registeredStorageNodeId = GetRegisteredStorageNodeId();
+
+        if (!string.Equals(registeredStorageNodeId, storageNodeId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new HubException("The registered connector cannot act for this storage node.");
+        }
+    }
+
+    private string GetRegisteredStorageNodeId()
+    {
+        if (!_agentRegistry.TryGetStorageNodeId(Context.ConnectionId, out var storageNodeId))
+        {
+            throw new HubException("RegisterAgent must complete before invoking this method.");
+        }
+
+        return storageNodeId;
     }
 }

@@ -2,3 +2,38 @@ html {
   min-width: 320px;
   min-height: 100%;
 }
+
+.authentication-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: #f5f7fa;
+  color: #1c2838;
+}
+
+.authentication-card {
+  width: min(100%, 440px);
+  padding: 32px;
+  border: 1px solid #d8e0e8;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 12px 28px rgb(40 64 84 / 10%);
+}
+
+.authentication-card h1 { margin: 6px 0 12px; }
+.authentication-card p { line-height: 1.5; }
+.authentication-card button, .authenticated-user-bar button { cursor: pointer; }
+.authentication-error { color: #ad2432; }
+
+.authenticated-user-bar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+  border-bottom: 1px solid #d8e0e8;
+  background: #fff;
+  color: #3a4a5b;
+  font-size: 14px;
+}
