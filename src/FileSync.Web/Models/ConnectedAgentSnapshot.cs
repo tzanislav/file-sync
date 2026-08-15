@@ -10,4 +10,10 @@ public sealed record ConnectedAgentSnapshot(
     AgentConnectionState ConnectionState,
     DateTimeOffset? ConnectedUtc,
     DateTimeOffset? DisconnectedUtc,
-    string? DisconnectReason);
+    string? DisconnectReason)
+{
+    /// <summary>
+    /// Optional browser-upload protocol declared at registration time. Older agents do not send it.
+    /// </summary>
+    public string? BrowserUploadProtocol { get; init; }
+}

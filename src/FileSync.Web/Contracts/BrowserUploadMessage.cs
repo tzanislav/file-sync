@@ -1,7 +1,7 @@
 namespace FileSync.Web.Contracts;
 
 /// <summary>
-/// Identifies one browser-uploaded file that a NAS connector should retrieve and save.
+/// Identifies one browser-uploaded S3 object that a NAS connector should retrieve and save.
 /// </summary>
 public sealed record BrowserUploadMessage(
     string UploadId,
@@ -10,4 +10,4 @@ public sealed record BrowserUploadMessage(
     string FileName,
     string ContentType,
     long Length,
-    string ContentUrl);
+    string ObjectKey);

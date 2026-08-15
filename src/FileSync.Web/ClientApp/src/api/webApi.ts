@@ -23,6 +23,18 @@ export function getCatalogStorageNodes(): Promise<string[]> {
   return getJson<string[]>('/api/storage-nodes')
 }
 
+export async function removeStorageNode(storageNodeId: string): Promise<void> {
+  const response = await fetch(`${apiBaseUrl}/api/storage-nodes/${encodeURIComponent(storageNodeId)}`, {
+    method: 'DELETE',
+    headers: await getAuthenticationHeaders(),
+  })
+
+  if (!response.ok) {
+    const responseText = await response.text()
+    throw new Error(responseText || `Could not remove storage node (${response.status}).`)
+  }
+}
+
 export function getFolderPage(
   storageNodeId: string,
   parentPath: string,

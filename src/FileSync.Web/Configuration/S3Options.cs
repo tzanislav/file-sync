@@ -36,4 +36,12 @@ public sealed class S3Options
     {
         return $"{BuildObjectKeyPrefix(storageNodeId)}{relativePath.TrimStart('/')}";
     }
+
+    /// <summary>
+    /// Builds a private, short-lived object key used to hand a browser upload to a NAS connector.
+    /// </summary>
+    public string BuildBrowserUploadObjectKey(string storageNodeId, string uploadId, string fileName)
+    {
+        return $"{BuildObjectKeyPrefix(storageNodeId)}browser-uploads/{uploadId}/{fileName}";
+    }
 }

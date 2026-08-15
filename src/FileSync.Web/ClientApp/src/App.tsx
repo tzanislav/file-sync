@@ -10,9 +10,11 @@ import {
   getCatalogStorageNodes,
   getDownloadRequests,
   getFolderPage,
+  removeStorageNode,
   uploadFiles,
 } from './api/webApi'
 import type { BrowserUploadResult, ConnectedAgent, DiagnosticLogEntry, PublishedDownloadRequest, PublishedFileEntry } from './types'
+import BuildFooter from './BuildFooter'
 import './App.css'
 
 const rootFolderPath = ''
@@ -77,6 +79,7 @@ function App() {
   const [shareError, setShareError] = useState<string | null>(null)
   const [isClearingDownloadRequests, setIsClearingDownloadRequests] = useState(false)
   const [isUploadingFiles, setIsUploadingFiles] = useState(false)
+  const [isRemovingStorageNode, setIsRemovingStorageNode] = useState(false)
   const [uploadSummary, setUploadSummary] = useState<string | null>(null)
   const [cancellingRequestIds, setCancellingRequestIds] = useState<string[]>([])
   const hasLoadedStatusRef = useRef(false)
@@ -413,6 +416,42 @@ function App() {
     setSelectedStorageNodeId(storageNodeId)
   }
 
+  const handleRemoveStorageNode = async () => {
+    if (!selectedStorageNodeId || isRemovingStorageNode) {
+      return
+    }
+
+    const storageNodeId = selectedStorageNodeId
+    const agent = agents.find((candidate) => candidate.storageNodeId === storageNodeId)
+
+    if (agent?.connectionState === 'Connected') {
+      setCatalogError('Disconnect this NAS connector before removing its storage node.')
+      return
+    }
+
+    if (!window.confirm(`Remove ${storageNodeId}? This permanently deletes its catalog, scan history, and download-request history.`)) {
+      return
+    }
+
+    setIsRemovingStorageNode(true)
+    setCatalogError(null)
+
+    try {
+      await removeStorageNode(storageNodeId)
+      setAgents((currentAgents) => currentAgents.filter((candidate) => candidate.storageNodeId !== storageNodeId))
+      setCatalogStorageNodeIds((currentNodeIds) => currentNodeIds.filter((nodeId) => nodeId !== storageNodeId))
+      setCatalogEntries([])
+      setDownloadRequests([])
+      addFrontendLog('Information', `Removed storage node ${storageNodeId} and its persisted history.`)
+    } catch (error) {
+      const message = getErrorMessage(error)
+      setCatalogError(message)
+      addFrontendLog('Error', `Could not remove storage node ${storageNodeId}: ${message}`)
+    } finally {
+      setIsRemovingStorageNode(false)
+    }
+  }
+
   const refreshAll = () => {
     const message = 'Manual web status, catalog, and download request refresh requested.'
     console.info(message)
@@ -646,6 +685,14 @@ function App() {
                 )
               })}
             </select>
+            <button
+              type="button"
+              className="danger-button"
+              disabled={!selectedStorageNodeId || isRemovingStorageNode}
+              onClick={() => void handleRemoveStorageNode()}
+            >
+              {isRemovingStorageNode ? 'Removing...' : 'Remove storage node'}
+            </button>
 
             {catalogError && (
               <p className="catalog-error" aria-live="polite">
@@ -689,6 +736,7 @@ function App() {
                 <input
                   type="file"
                   multiple
+                  accept="image/*,video/*,application/pdf,.doc,.docx,.xls,.xlsx,.zip,.txt"
                   disabled={!selectedStorageNodeId || isUploadingFiles}
                   onChange={(event) => void handleFileSelection(event)}
                 />
@@ -989,6 +1037,8 @@ function App() {
           </div>
         )}
       </section>
+
+      <BuildFooter />
     </main>
   )
 }

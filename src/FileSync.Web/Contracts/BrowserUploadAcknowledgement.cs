@@ -6,4 +6,6 @@ namespace FileSync.Web.Contracts;
 public sealed record BrowserUploadAcknowledgement(
     string UploadId,
     string RelativePath,
+    long SizeBytes,
+    DateTimeOffset LastModifiedUtc,
     DateTimeOffset CompletedUtc);

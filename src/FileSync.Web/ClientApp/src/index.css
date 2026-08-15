@@ -6,10 +6,17 @@ html {
 .authentication-page {
   min-height: 100vh;
   display: grid;
-  place-items: center;
+  align-content: center;
+  justify-items: center;
+  gap: 20px;
   padding: 24px;
   background: #f5f7fa;
   color: #1c2838;
+}
+
+.authentication-page .build-footer {
+  color: #64748b;
+  margin: 0;
 }
 
 .authentication-card {

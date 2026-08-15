@@ -15,5 +15,6 @@ appsettings.Local.json
 App_Data/
 .build-verification/
 scripts/.logs/
+artifacts/
 
 *.env

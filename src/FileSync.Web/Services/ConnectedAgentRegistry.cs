@@ -34,7 +34,10 @@ public sealed class ConnectedAgentRegistry
                 AgentConnectionState.Connected,
                 connectedUtc,
                 null,
-                null);
+                null)
+            {
+                BrowserUploadProtocol = registration.BrowserUploadProtocol
+            };
 
             _agentsByStorageNodeId[registration.StorageNodeId] = agent;
             _storageNodeIdsByConnectionId[connectionId] = registration.StorageNodeId;
@@ -86,19 +89,53 @@ public sealed class ConnectedAgentRegistry
     /// </summary>
     public bool TryGetConnectedConnectionId(string storageNodeId, out string connectionId)
     {
-        lock (_syncRoot)
+        if (TryGetConnectedAgent(storageNodeId, out var agent))
         {
-            if (_agentsByStorageNodeId.TryGetValue(storageNodeId, out var agent) &&
-                agent.ConnectionState == AgentConnectionState.Connected &&
-                agent.ConnectionId is not null)
-            {
-                connectionId = agent.ConnectionId;
-                return true;
-            }
+            connectionId = agent.ConnectionId!;
+            return true;
         }
 
         connectionId = string.Empty;
         return false;
+    }
+
+    /// <summary>
+    /// Finds the active SignalR connection and the registration capabilities declared by one NAS node.
+    /// </summary>
+    public bool TryGetConnectedAgent(string storageNodeId, out ConnectedAgentSnapshot agent)
+    {
+        lock (_syncRoot)
+        {
+            if (_agentsByStorageNodeId.TryGetValue(storageNodeId, out var connectedAgent) &&
+                connectedAgent.ConnectionState == AgentConnectionState.Connected &&
+                connectedAgent.ConnectionId is not null)
+            {
+                agent = connectedAgent;
+                return true;
+            }
+        }
+
+        agent = null!;
+        return false;
+    }
+
+    /// <summary>
+    /// Removes a historical disconnected-agent snapshot after its persisted storage node is deleted.
+    /// Connected agents are deliberately retained and must be disconnected before removal.
+    /// </summary>
+    public bool TryRemoveDisconnected(string storageNodeId)
+    {
+        lock (_syncRoot)
+        {
+            if (!_agentsByStorageNodeId.TryGetValue(storageNodeId, out var agent) ||
+                agent.ConnectionState == AgentConnectionState.Connected)
+            {
+                return false;
+            }
+
+            _agentsByStorageNodeId.Remove(storageNodeId);
+            return true;
+        }
     }
 
     /// <summary>

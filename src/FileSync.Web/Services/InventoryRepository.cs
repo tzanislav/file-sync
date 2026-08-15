@@ -12,8 +12,13 @@ public sealed class InventoryRepository
 {
     private const int MaximumScanBatchEntryCount = 500;
     private readonly FileSyncDbContext _database;
+    private readonly InventoryWriteGate _writeGate;
 
-    public InventoryRepository(FileSyncDbContext database) => _database = database;
+    public InventoryRepository(FileSyncDbContext database, InventoryWriteGate writeGate)
+    {
+        _database = database;
+        _writeGate = writeGate;
+    }
 
     /// <summary>
     /// Starts a durable scan session. An unfinished earlier session is abandoned without reconciling missing files.
@@ -27,6 +32,7 @@ public sealed class InventoryRepository
             throw new ArgumentException("A scan start requires a storage node ID.", nameof(publication));
         }
 
+        using var writeLease = await _writeGate.EnterAsync(cancellationToken);
         await using var transaction = await _database.Database.BeginTransactionAsync(cancellationToken);
         var storageNode = await GetOrCreateStorageNodeAsync(publication.StorageNodeId, cancellationToken);
         var nowUtc = DateTime.UtcNow;
@@ -66,6 +72,7 @@ public sealed class InventoryRepository
     {
         ValidateBatch(publication);
 
+        using var writeLease = await _writeGate.EnterAsync(cancellationToken);
         await using var transaction = await _database.Database.BeginTransactionAsync(cancellationToken);
         var scan = await GetScanAsync(publication.StorageNodeId, publication.ScanId, cancellationToken);
 
@@ -117,6 +124,7 @@ public sealed class InventoryRepository
         InventoryScanCompletionPublication publication,
         CancellationToken cancellationToken)
     {
+        using var writeLease = await _writeGate.EnterAsync(cancellationToken);
         await using var transaction = await _database.Database.BeginTransactionAsync(cancellationToken);
         var scan = await _database.InventoryScans.SingleOrDefaultAsync(
             candidate => candidate.StorageNodeId == publication.StorageNodeId && candidate.ScanId == publication.ScanId,
@@ -158,12 +166,54 @@ public sealed class InventoryRepository
     }
 
     /// <summary>
+    /// Clears one node's current catalog before the connector publishes a replacement full scan.
+    /// Download-request history is intentionally retained because it is independent of catalog rows.
+    /// </summary>
+    public async Task<InventoryCatalogReplacementAcknowledgement> ReplaceCatalogAsync(
+        InventoryCatalogReplacementRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.StorageNodeId))
+        {
+            throw new ArgumentException("A catalog replacement requires a storage node ID.", nameof(request));
+        }
+
+        using var writeLease = await _writeGate.EnterAsync(cancellationToken);
+        await using var transaction = await _database.Database.BeginTransactionAsync(cancellationToken);
+        var storageNode = await GetOrCreateStorageNodeAsync(request.StorageNodeId, cancellationToken);
+        var activeScans = await _database.InventoryScans
+            .Where(scan => scan.StorageNodeId == request.StorageNodeId && scan.State == InventoryScanState.InProgress)
+            .ToListAsync(cancellationToken);
+
+        foreach (var activeScan in activeScans)
+        {
+            activeScan.State = InventoryScanState.Abandoned;
+            activeScan.LastUpdatedUtc = DateTime.UtcNow;
+        }
+
+        var deletedEntryCount = await _database.FileEntries
+            .Where(entry => entry.StorageNodeId == request.StorageNodeId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        storageNode.LastInventoryScanUtc = request.RequestedUtc.UtcDateTime;
+        await _database.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new InventoryCatalogReplacementAcknowledgement(
+            request.StorageNodeId,
+            deletedEntryCount,
+            activeScans.Count,
+            DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
     /// Applies one filesystem watcher change to the current table of contents.
     /// </summary>
     public async Task<InventoryChangeAcknowledgement> ApplyChangeAsync(
         InventoryChangePublication change,
         CancellationToken cancellationToken)
     {
+        using var writeLease = await _writeGate.EnterAsync(cancellationToken);
         await using var transaction = await _database.Database.BeginTransactionAsync(cancellationToken);
         var appliedEntryCount = change.ChangeKind switch
         {
@@ -235,36 +285,89 @@ public sealed class InventoryRepository
         var previousRelativePath = change.PreviousRelativePath ?? throw new InvalidOperationException("An inventory rename requires the previous relative path.");
         var storageNode = await GetOrCreateStorageNodeAsync(change.StorageNodeId, cancellationToken);
         var previousPathPrefix = $"{previousRelativePath}/";
+        var destinationPathPrefix = $"{change.RelativePath}/";
+
+        if (!string.Equals(previousRelativePath, change.RelativePath, StringComparison.Ordinal) &&
+            (change.RelativePath.StartsWith(previousPathPrefix, StringComparison.Ordinal) ||
+             previousRelativePath.StartsWith(destinationPathPrefix, StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException("An inventory rename cannot use a source or destination inside the other path's hierarchy.");
+        }
+
         var movedEntries = await _database.FileEntries
             .Where(candidate => candidate.StorageNodeId == change.StorageNodeId &&
                 (candidate.RelativePath == previousRelativePath || candidate.RelativePath.StartsWith(previousPathPrefix)))
             .ToListAsync(cancellationToken);
+        var destinationEntries = await _database.FileEntries
+            .Where(candidate => candidate.StorageNodeId == change.StorageNodeId &&
+                (candidate.RelativePath == change.RelativePath || candidate.RelativePath.StartsWith(destinationPathPrefix)))
+            .ToDictionaryAsync(candidate => candidate.RelativePath, StringComparer.Ordinal, cancellationToken);
         var renamedRoot = movedEntries.SingleOrDefault(candidate => candidate.RelativePath == previousRelativePath);
+        var occurredUtc = change.OccurredUtc.UtcDateTime;
 
         if (renamedRoot is null)
         {
-            renamedRoot = new FileEntryEntity { StorageNodeId = change.StorageNodeId, RelativePath = change.RelativePath };
-            _database.FileEntries.Add(renamedRoot);
-            movedEntries.Add(renamedRoot);
+            // A duplicate or delayed watcher rename may arrive after an earlier operation
+            // already moved the row. Upsert the destination instead of inserting its key again.
+            if (!destinationEntries.TryGetValue(change.RelativePath, out renamedRoot))
+            {
+                renamedRoot = new FileEntryEntity { StorageNodeId = change.StorageNodeId, RelativePath = change.RelativePath };
+                _database.FileEntries.Add(renamedRoot);
+            }
+
+            ApplyEntryValues(renamedRoot, entry, occurredUtc, null);
+
+            // An orphaned source descendant cannot be safely remapped without its root.
+            // It is no longer present at the old path, and the next scan will reconcile any
+            // destination descendants that were not part of this idempotent replay.
+            foreach (var orphanedSourceEntry in movedEntries)
+            {
+                MarkEntryDeleted(orphanedSourceEntry, occurredUtc);
+            }
+
+            storageNode.LastInventoryScanUtc = occurredUtc;
+            return Math.Max(1, movedEntries.Count);
         }
 
         foreach (var movedEntry in movedEntries)
         {
-            if (movedEntry == renamedRoot)
+            var destinationRelativePath = movedEntry == renamedRoot
+                ? change.RelativePath
+                : $"{change.RelativePath}{movedEntry.RelativePath[previousRelativePath.Length..]}";
+
+            if (destinationEntries.TryGetValue(destinationRelativePath, out var destinationEntry) &&
+                !ReferenceEquals(destinationEntry, movedEntry))
             {
-                movedEntry.RelativePath = change.RelativePath;
-                ApplyEntryValues(movedEntry, entry, change.OccurredUtc.UtcDateTime, null);
+                // A scan or an earlier watcher event already owns the destination key.
+                // Merge into that row and retire the old source row rather than attempting
+                // to move two rows onto the same unique (StorageNodeId, RelativePath) key.
+                if (movedEntry == renamedRoot)
+                {
+                    ApplyEntryValues(destinationEntry, entry, occurredUtc, null);
+                }
+                else
+                {
+                    ApplyRenamedDescendantValues(destinationEntry, movedEntry, occurredUtc);
+                }
+
+                MarkEntryDeleted(movedEntry, occurredUtc);
                 continue;
             }
 
-            var pathSuffix = movedEntry.RelativePath[previousRelativePath.Length..];
-            movedEntry.RelativePath = $"{change.RelativePath}{pathSuffix}";
+            if (movedEntry == renamedRoot)
+            {
+                movedEntry.RelativePath = destinationRelativePath;
+                ApplyEntryValues(movedEntry, entry, occurredUtc, null);
+                continue;
+            }
+
+            movedEntry.RelativePath = destinationRelativePath;
             movedEntry.ParentRelativePath = CatalogPath.GetParentRelativePath(movedEntry.RelativePath);
             movedEntry.Exists = true;
-            movedEntry.LastScannedUtc = change.OccurredUtc.UtcDateTime;
+            movedEntry.LastScannedUtc = occurredUtc;
         }
 
-        storageNode.LastInventoryScanUtc = change.OccurredUtc.UtcDateTime;
+        storageNode.LastInventoryScanUtc = occurredUtc;
         return movedEntries.Count;
     }
 
@@ -297,6 +400,26 @@ public sealed class InventoryRepository
         {
             target.LastSeenScanId = scanId.Value;
         }
+    }
+
+    private static void ApplyRenamedDescendantValues(FileEntryEntity target, FileEntryEntity source, DateTime observedUtc)
+    {
+        target.Name = source.Name;
+        target.ParentRelativePath = CatalogPath.GetParentRelativePath(target.RelativePath);
+        target.NameSortKey = CatalogPath.GetNameSortKey(source.Name);
+        target.NameSortKeyVersion = CatalogPath.NameSortKeyVersion;
+        target.IsDirectory = source.IsDirectory;
+        target.SizeBytes = source.SizeBytes;
+        target.LastModifiedUtc = source.LastModifiedUtc;
+        target.LastScannedUtc = observedUtc;
+        target.LastSeenScanId = source.LastSeenScanId;
+        target.Exists = true;
+    }
+
+    private static void MarkEntryDeleted(FileEntryEntity entry, DateTime occurredUtc)
+    {
+        entry.Exists = false;
+        entry.LastScannedUtc = occurredUtc;
     }
 
     private static void ValidateBatch(InventoryScanBatchPublication publication)

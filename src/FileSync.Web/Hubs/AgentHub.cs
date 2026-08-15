@@ -98,6 +98,19 @@ public sealed class AgentHub : Hub
     }
 
     /// <summary>
+    /// Clears the registered connector's current catalog before it publishes a replacement full scan.
+    /// </summary>
+    public async Task<InventoryCatalogReplacementAcknowledgement> ReplaceInventoryCatalog(
+        InventoryCatalogReplacementRequest request)
+    {
+        EnsureRegisteredFor(request.StorageNodeId);
+        var acknowledgement = await _inventoryRepository.ReplaceCatalogAsync(request, Context.ConnectionAborted);
+        LogInformation(
+            $"Inventory catalog for {acknowledgement.StorageNodeId} was cleared; {acknowledgement.DeletedEntryCount} entries removed and {acknowledgement.AbandonedScanCount} scans abandoned.");
+        return acknowledgement;
+    }
+
+    /// <summary>
     /// Applies one current filesystem change without replacing the rest of the table of contents.
     /// </summary>
     public async Task<InventoryChangeAcknowledgement> PublishInventoryChange(

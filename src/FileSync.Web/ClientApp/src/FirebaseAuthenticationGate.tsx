@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth'
+import BuildFooter from './BuildFooter'
 import { firebaseAuth, firebaseConfigurationError } from './firebase'
 
 interface FirebaseAuthenticationGateProps {
@@ -54,6 +55,7 @@ export default function FirebaseAuthenticationGate({ children }: FirebaseAuthent
           {error && <p className="authentication-error" role="alert">{error}</p>}
           <button type="button" onClick={() => void handleSignIn()}>Sign in with Google</button>
         </section>
+        <BuildFooter />
       </main>
     )
   }
@@ -77,6 +79,7 @@ function AuthenticationMessage({ title, message }: { title: string; message: str
         <h1>{title}</h1>
         <p>{message}</p>
       </section>
+      <BuildFooter />
     </main>
   )
 }

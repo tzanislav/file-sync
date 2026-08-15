@@ -95,6 +95,17 @@ public sealed class AdimariShareLinkService
                 return new ShareLinkCreationResult(null, "Your Adimari account is not allowed to create this share link.");
             }
 
+            if (response.StatusCode == HttpStatusCode.BadRequest)
+            {
+                _logger.LogWarning(
+                    "Adimari rejected the share-link request for {StorageNodeId}:{RelativePath} with HTTP 400. The file may be outside Adimari's enabled share namespace.",
+                    file.StorageNodeId,
+                    file.RelativePath);
+                return new ShareLinkCreationResult(
+                    null,
+                    "Sharing is not enabled for this File Sync storage namespace yet. Please ask an administrator to enable it.");
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning(

@@ -35,6 +35,15 @@ button:disabled {
   cursor: wait;
 }
 
+.danger-button {
+  background: #b91c1c;
+  margin-top: 0.75rem;
+}
+
+.danger-button:hover {
+  background: #991b1b;
+}
+
 select {
   background: #111827;
   border: 1px solid #4b5563;
@@ -423,6 +432,23 @@ th {
 
 .warning {
   color: #fde68a;
+}
+
+.build-footer {
+  align-items: center;
+  color: #9ca3af;
+  display: flex;
+  flex-wrap: wrap;
+  font-size: 0.75rem;
+  gap: 0.4rem;
+  justify-content: center;
+  letter-spacing: 0.01em;
+  margin: 1.75rem 0 0;
+  text-align: center;
+}
+
+.build-footer time {
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 640px) {

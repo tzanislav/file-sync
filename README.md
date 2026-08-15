@@ -10,6 +10,14 @@ Set `NAS_EXPLORER_CONNECTOR_KEY` in the backend `.env` to a long, static secret.
 
 Set `FIREBASE_PROJECT_ID` to the Firebase project used by Adimari. Every `/api/*` endpoint requires a valid Firebase ID token; the NAS connector hub at `/hubs/agent` remains authenticated only by its existing connector registration key. `FILE_SYNC_ALLOWED_ORIGINS` is a comma-separated allow-list for browsers that call the API from another origin. A reverse proxy may instead serve File Sync under the same Adimari origin.
 
+For a Windows deployment package, run:
+
+```powershell
+& .\scripts\Publish-FileSyncWeb.ps1
+```
+
+The versioned output in `artifacts\FileSync.Web-<timestamp>` is self-contained and includes `release-manifest.json`. It deliberately excludes `appsettings.Local.json`; copy the included `appsettings.Local.example.json` to that filename on the target host and fill its S3 settings. The `null` S3 values intentionally allow matching `NAS_EXPLORER_*` environment values to be used instead. Keep `FIREBASE_PROJECT_ID` and `NAS_EXPLORER_CONNECTOR_KEY` as host environment variables.
+
 To enable public links from the explorer, set `NAS_EXPLORER_SHARE_API_BASE_URL` to the share-service backend origin (for local development, `http://localhost:5001`).
 
 The inventory slice persists bounded full-scan batches and incremental watcher changes to the local development SQLite database. A scan is reconciled only after the connector explicitly completes it, so an interrupted scan never hides unseen files. Read the current table of contents through `GET /api/files?storageNodeId=<node-id>`. Clear development inventory with `POST /api/development/reset-database`. The catalog-paging schema now uses EF migrations; after updating from the earlier development schema, call `POST /api/development/reset-database?rebuildSchema=true` once, then reseed or let the connector publish a fresh inventory.
@@ -44,7 +52,12 @@ Invoke-RestMethod -Method Post `
 
 `fileCount` may be between 1 and 1,000,000. A second request for the same node is rejected unless `replaceExisting` is explicitly `true`; replacement also clears that node's development download requests. Use `POST /api/development/reset-database` to clear all development inventory and requests.
 
-The React frontend is in `src/FileSync.Web/ClientApp`. It displays connected agents, backend diagnostics, a simple folder browser, **Upload files to this folder**, and **Download** actions. Upload accepts multiple selected files (including multi-photo gallery selections on phones), stages each file briefly on the Coordinator, and sends it through the connected NAS agent to the currently open folder. Existing NAS files are never overwritten: duplicate names receive a numeric suffix. Download creates a persisted request, and the connector uploads the file to S3. The request list shows `Uploading`, `Ready`, or `Failed`, along with the final object key or configured public URL.
+The React frontend is in `src/FileSync.Web/ClientApp`. It displays connected agents, backend diagnostics, a simple folder browser, **Upload files to this folder**, and **Download** actions. Upload accepts multiple selected files, including gallery photos and videos on phones. Each browser file is uploaded to a temporary private S3 object; the connected NAS agent downloads that object, verifies its byte count, saves it to the currently open folder, and the Coordinator immediately updates the file table. Existing NAS files are never overwritten: duplicate names receive a numeric suffix. Download creates a persisted request, and the connector uploads the file to S3. The request list shows `Uploading`, `Ready`, or `Failed`, along with the final object key or configured public URL.
+
+The diagnostics UI footer identifies its compiled build with a build ID and UTC
+timestamp. Release automation can set `FILE_SYNC_BUILD_ID` (or
+`FILE_SYNC_BUILD_VERSION`) and `FILE_SYNC_BUILD_TIMESTAMP_UTC`; otherwise the
+Vite build uses the package version, current Git revision, and build time.
 
 ## S3 reuse and browser download
 

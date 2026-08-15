@@ -86,7 +86,7 @@ builder.Services.AddCors(options =>
 // the scan protocol's configured batch size.
 builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 2 * 1024 * 1024);
 // Phones commonly select several high-resolution photos in one request. Keep the server-side limit
-// explicit and comfortably above the framework default while staged files are streamed to disk.
+// explicit and comfortably above the framework default while files are streamed to temporary S3 storage.
 builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = 1024L * 1024 * 1024);
 var connectionString = builder.Configuration.GetConnectionString("FileSync")
     ?? throw new InvalidOperationException("The FileSync database connection string is required.");
@@ -107,15 +107,16 @@ builder.Services.AddOptions<S3Options>()
 builder.Services.AddSingleton<ConnectedAgentRegistry>();
 builder.Services.AddSingleton(new ConnectorAuthenticationService(connectorKey));
 builder.Services.AddSingleton<BackendLogStore>();
+builder.Services.AddSingleton<InventoryWriteGate>();
 builder.Services.AddScoped<InventoryRepository>();
 builder.Services.AddScoped<FileCatalogService>();
 builder.Services.AddScoped<FileRequestService>();
 builder.Services.AddScoped<BrowserUploadService>();
+builder.Services.AddScoped<BrowserUploadObjectStorageService>();
 builder.Services.AddScoped<S3ObjectDownloadService>();
 builder.Services.AddHttpClient(nameof(AdimariShareLinkService));
 builder.Services.AddScoped<AdimariShareLinkService>();
 builder.Services.AddScoped<DevelopmentCatalogSeedService>();
-builder.Services.AddSingleton<BrowserUploadStagingService>();
 
 var app = builder.Build();
 
