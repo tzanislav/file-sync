@@ -1,0 +1,5 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/FileSync.Web/FileSync.Web.csproj" />
+  </Folder>
+</Solution>

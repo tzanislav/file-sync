@@ -1,0 +1,17 @@
+# .NET build output and Visual Studio user state
+[Bb]in/
+[Oo]bj/
+.vs/
+*.user
+*.suo
+
+# Node and Vite output
+**/node_modules/
+**/dist/
+
+# Local configuration and logs
+appsettings.Local.json
+*.log
+App_Data/
+
+*.env
