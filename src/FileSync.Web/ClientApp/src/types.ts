@@ -29,6 +29,14 @@ export interface PublishedFileEntry {
   isCached: boolean
 }
 
+export interface PublishedFolderPage {
+  storageNodeId: string
+  parentPath: string
+  entries: PublishedFileEntry[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
 export type DownloadRequestStatus = 'Requested' | 'Accepted' | 'Queued' | 'Uploading' | 'Ready' | 'Failed' | 'Cancelled'
 
 export interface PublishedDownloadRequest {

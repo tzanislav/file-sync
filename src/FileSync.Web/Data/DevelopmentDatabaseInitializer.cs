@@ -1,64 +1,34 @@
-using Microsoft.EntityFrameworkCore;
 using System.Data;
+using Microsoft.EntityFrameworkCore;
 
 namespace FileSync.Web.Data;
 
 /// <summary>
-/// Initializes the lightweight SQLite development database used before formal migrations are introduced.
+/// Applies EF migrations for new development databases and detects databases created by the former EnsureCreated bridge.
 /// </summary>
 public static class DevelopmentDatabaseInitializer
 {
     /// <summary>
-    /// Creates a new schema or adds the FileRequests table to a database created by an earlier prototype.
+    /// Initializes a new database with migrations. A legacy database is left intact until an explicit development rebuild.
     /// </summary>
-    public static async Task InitializeAsync(FileSyncDbContext database, CancellationToken cancellationToken = default)
+    /// <returns><see langword="true"/> when a legacy database requires an explicit rebuild.</returns>
+    public static async Task<bool> InitializeAsync(FileSyncDbContext database, CancellationToken cancellationToken = default)
     {
-        await database.Database.EnsureCreatedAsync(cancellationToken);
+        var hasFilesTable = await TableExistsAsync(database, "Files", cancellationToken);
+        var hasMigrationHistoryTable = await TableExistsAsync(database, "__EFMigrationsHistory", cancellationToken);
 
-        // EnsureCreated does not update an existing SQLite database. Keep this explicit development bridge
-        // small and visible until migrations replace it in a later persistence-focused slice.
-        await database.Database.ExecuteSqlRawAsync("""
-            CREATE TABLE IF NOT EXISTS "FileRequests" (
-                "RequestId" TEXT NOT NULL CONSTRAINT "PK_FileRequests" PRIMARY KEY,
-                "StorageNodeId" TEXT NOT NULL,
-                "RelativePath" TEXT NOT NULL,
-                "FileName" TEXT NOT NULL,
-                "Status" TEXT NOT NULL,
-                "RequestedUtc" TEXT NOT NULL,
-                "AcceptedUtc" TEXT NULL,
-                "QueuedUtc" TEXT NULL,
-                "UploadStartedUtc" TEXT NULL,
-                "CompletedUtc" TEXT NULL,
-                "BytesTransferred" INTEGER NULL,
-                "TotalBytes" INTEGER NULL,
-                "ConnectorJobId" TEXT NULL,
-                "ObjectKey" TEXT NULL,
-                "DeliveryUrl" TEXT NULL,
-                "SourceSizeBytes" INTEGER NULL,
-                "SourceLastModifiedUtc" TEXT NULL,
-                "FailureMessage" TEXT NULL,
-                CONSTRAINT "FK_FileRequests_StorageNodes_StorageNodeId"
-                    FOREIGN KEY ("StorageNodeId") REFERENCES "StorageNodes" ("StorageNodeId") ON DELETE CASCADE
-            );
-            """, cancellationToken);
+        if (hasFilesTable && !hasMigrationHistoryTable)
+        {
+            return true;
+        }
 
-        await EnsureColumnExistsAsync(database, "UploadStartedUtc", cancellationToken);
-        await EnsureColumnExistsAsync(database, "CompletedUtc", cancellationToken);
-        await EnsureColumnExistsAsync(database, "BytesTransferred", cancellationToken);
-        await EnsureColumnExistsAsync(database, "TotalBytes", cancellationToken);
-        await EnsureColumnExistsAsync(database, "ObjectKey", cancellationToken);
-        await EnsureColumnExistsAsync(database, "DeliveryUrl", cancellationToken);
-        await EnsureColumnExistsAsync(database, "SourceSizeBytes", cancellationToken);
-        await EnsureColumnExistsAsync(database, "SourceLastModifiedUtc", cancellationToken);
-        await database.Database.ExecuteSqlRawAsync("""
-            CREATE INDEX IF NOT EXISTS "IX_FileRequests_StorageNodeId_RequestedUtc"
-            ON "FileRequests" ("StorageNodeId", "RequestedUtc");
-            """, cancellationToken);
+        await database.Database.MigrateAsync(cancellationToken);
+        return false;
     }
 
-    private static async Task EnsureColumnExistsAsync(
+    private static async Task<bool> TableExistsAsync(
         FileSyncDbContext database,
-        string columnName,
+        string tableName,
         CancellationToken cancellationToken)
     {
         var connection = database.Database.GetDbConnection();
@@ -71,21 +41,14 @@ public static class DevelopmentDatabaseInitializer
 
         try
         {
-            using var command = connection.CreateCommand();
-            command.CommandText = "PRAGMA table_info(\"FileRequests\");";
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = $tableName);";
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = "$tableName";
+            parameter.Value = tableName;
+            command.Parameters.Add(parameter);
 
-            using (var reader = await command.ExecuteReaderAsync(cancellationToken))
-            {
-                var nameColumnIndex = reader.GetOrdinal("name");
-
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    if (string.Equals(reader.GetString(nameColumnIndex), columnName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return;
-                    }
-                }
-            }
+            return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)) != 0;
         }
         finally
         {
@@ -94,20 +57,5 @@ public static class DevelopmentDatabaseInitializer
                 await connection.CloseAsync();
             }
         }
-
-        var addColumnSql = columnName switch
-        {
-            "UploadStartedUtc" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"UploadStartedUtc\" TEXT NULL;",
-            "CompletedUtc" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"CompletedUtc\" TEXT NULL;",
-            "BytesTransferred" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"BytesTransferred\" INTEGER NULL;",
-            "TotalBytes" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"TotalBytes\" INTEGER NULL;",
-            "ObjectKey" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"ObjectKey\" TEXT NULL;",
-            "DeliveryUrl" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"DeliveryUrl\" TEXT NULL;",
-            "SourceSizeBytes" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"SourceSizeBytes\" INTEGER NULL;",
-            "SourceLastModifiedUtc" => "ALTER TABLE \"FileRequests\" ADD COLUMN \"SourceLastModifiedUtc\" TEXT NULL;",
-            _ => throw new ArgumentOutOfRangeException(nameof(columnName), columnName, "Unknown development database column.")
-        };
-
-        await database.Database.ExecuteSqlRawAsync(addColumnSql, cancellationToken);
     }
 }

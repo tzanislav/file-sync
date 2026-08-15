@@ -28,11 +28,25 @@ public sealed class DevelopmentResetController : ControllerBase
 
     /// <summary>
     /// Clears development inventory and download requests so later scans/tests can rebuild them from scratch.
+    /// Set rebuildSchema to migrate an earlier EnsureCreated database to the current schema.
     /// </summary>
     [HttpPost]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
-    public async Task<IActionResult> ResetInventory(CancellationToken cancellationToken)
+    public async Task<IActionResult> ResetInventory(
+        [FromQuery] bool rebuildSchema,
+        CancellationToken cancellationToken)
     {
+        if (rebuildSchema)
+        {
+            await _database.Database.EnsureDeletedAsync(cancellationToken);
+            await _database.Database.MigrateAsync(cancellationToken);
+            const string rebuiltMessage = "Development reset rebuilt the database schema and removed all development inventory and request data.";
+
+            _logger.LogInformation("{Message}", rebuiltMessage);
+            _logStore.Add("Information", nameof(DevelopmentResetController), rebuiltMessage);
+            return NoContent();
+        }
+
         var removedRequestCount = await _database.FileRequests.ExecuteDeleteAsync(cancellationToken);
         var removedFileCount = await _database.FileEntries.ExecuteDeleteAsync(cancellationToken);
         var removedStorageNodeCount = await _database.StorageNodes.ExecuteDeleteAsync(cancellationToken);

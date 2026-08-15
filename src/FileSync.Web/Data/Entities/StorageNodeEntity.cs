@@ -12,4 +12,6 @@ public sealed class StorageNodeEntity
     public List<FileEntryEntity> FileEntries { get; set; } = [];
 
     public List<FileRequestEntity> FileRequests { get; set; } = [];
+
+    public List<InventoryScanEntity> InventoryScans { get; set; } = [];
 }

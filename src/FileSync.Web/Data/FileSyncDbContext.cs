@@ -19,6 +19,8 @@ public sealed class FileSyncDbContext : DbContext
 
     public DbSet<FileRequestEntity> FileRequests => Set<FileRequestEntity>();
 
+    public DbSet<InventoryScanEntity> InventoryScans => Set<InventoryScanEntity>();
+
     /// <inheritdoc />
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -34,8 +36,21 @@ public sealed class FileSyncDbContext : DbContext
             entity.ToTable("Files");
             entity.HasKey(fileEntry => fileEntry.Id);
             entity.Property(fileEntry => fileEntry.RelativePath).HasMaxLength(2000);
+            entity.Property(fileEntry => fileEntry.ParentRelativePath).HasMaxLength(2000);
             entity.Property(fileEntry => fileEntry.Name).HasMaxLength(500);
+            entity.Property(fileEntry => fileEntry.NameSortKey).HasMaxLength(1000);
             entity.HasIndex(fileEntry => new { fileEntry.StorageNodeId, fileEntry.RelativePath }).IsUnique();
+            entity.HasIndex(fileEntry => new
+                {
+                    fileEntry.StorageNodeId,
+                    fileEntry.Exists,
+                    fileEntry.ParentRelativePath,
+                    fileEntry.IsDirectory,
+                    fileEntry.NameSortKey,
+                    fileEntry.RelativePath
+                })
+                .IsDescending(false, false, false, true, false, false)
+                .HasDatabaseName("IX_Files_Browse");
             entity.HasOne(fileEntry => fileEntry.StorageNode)
                 .WithMany(storageNode => storageNode.FileEntries)
                 .HasForeignKey(fileEntry => fileEntry.StorageNodeId)
@@ -56,9 +71,31 @@ public sealed class FileSyncDbContext : DbContext
             entity.Property(fileRequest => fileRequest.FailureMessage).HasMaxLength(2000);
             entity.Property(fileRequest => fileRequest.Status).HasConversion<string>().HasMaxLength(50);
             entity.HasIndex(fileRequest => new { fileRequest.StorageNodeId, fileRequest.RequestedUtc });
+            entity.HasIndex(fileRequest => new
+                {
+                    fileRequest.StorageNodeId,
+                    fileRequest.RelativePath,
+                    fileRequest.Status,
+                    fileRequest.ObjectKey,
+                    fileRequest.SourceSizeBytes,
+                    fileRequest.SourceLastModifiedUtc
+                })
+                .HasDatabaseName("IX_FileRequests_CacheLookup");
             entity.HasOne(fileRequest => fileRequest.StorageNode)
                 .WithMany(storageNode => storageNode.FileRequests)
                 .HasForeignKey(fileRequest => fileRequest.StorageNodeId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<InventoryScanEntity>(entity =>
+        {
+            entity.ToTable("InventoryScans");
+            entity.HasKey(scan => scan.ScanId);
+            entity.Property(scan => scan.State).HasConversion<string>().HasMaxLength(50);
+            entity.HasIndex(scan => new { scan.StorageNodeId, scan.State });
+            entity.HasOne(scan => scan.StorageNode)
+                .WithMany(storageNode => storageNode.InventoryScans)
+                .HasForeignKey(scan => scan.StorageNodeId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }

@@ -51,14 +51,37 @@ public sealed class AgentHub : Hub
     }
 
     /// <summary>
-    /// Replaces the current published table of contents for the NAS Agent that sent it.
+    /// Starts a bounded, durable full-inventory scan session for the NAS Agent that sent it.
     /// </summary>
-    public async Task<InventoryPublishAcknowledgement> PublishInventorySnapshot(
-        InventorySnapshotPublication snapshot)
+    public async Task<InventoryScanStartedAcknowledgement> StartInventoryScan(
+        InventoryScanStartPublication publication)
     {
-        var acknowledgement = await _inventoryRepository.ReplaceSnapshotAsync(snapshot, Context.ConnectionAborted);
+        var acknowledgement = await _inventoryRepository.StartScanAsync(publication, Context.ConnectionAborted);
+        LogInformation($"Inventory scan {acknowledgement.ScanId} started for {acknowledgement.StorageNodeId}.");
+        return acknowledgement;
+    }
+
+    /// <summary>
+    /// Applies one numbered, bounded batch from an active full-inventory scan.
+    /// </summary>
+    public async Task<InventoryScanBatchAcknowledgement> PublishInventoryScanBatch(
+        InventoryScanBatchPublication publication)
+    {
+        var acknowledgement = await _inventoryRepository.PublishScanBatchAsync(publication, Context.ConnectionAborted);
         LogInformation(
-            $"Inventory snapshot from {acknowledgement.StorageNodeId} persisted with {acknowledgement.PublishedEntryCount} entries.");
+            $"Inventory scan {acknowledgement.ScanId} batch {acknowledgement.BatchNumber} from {acknowledgement.StorageNodeId} persisted; {acknowledgement.PublishedEntryCount} entries observed.");
+        return acknowledgement;
+    }
+
+    /// <summary>
+    /// Completes an active full-inventory scan and reconciles records not observed by that generation.
+    /// </summary>
+    public async Task<InventoryScanCompletedAcknowledgement> CompleteInventoryScan(
+        InventoryScanCompletionPublication publication)
+    {
+        var acknowledgement = await _inventoryRepository.CompleteScanAsync(publication, Context.ConnectionAborted);
+        LogInformation(
+            $"Inventory scan {acknowledgement.ScanId} for {acknowledgement.StorageNodeId} completed with {acknowledgement.PublishedEntryCount} entries and {acknowledgement.MarkedDeletedEntryCount} deletions.");
         return acknowledgement;
     }
 

@@ -5,9 +5,10 @@ import {
   createDownloadRequest,
   getAgents,
   getBackendLogs,
+  getCatalogStorageNodes,
   getDownloadUrl,
   getDownloadRequests,
-  getFiles,
+  getFolderPage,
 } from './api/webApi'
 import type { ConnectedAgent, DiagnosticLogEntry, PublishedDownloadRequest, PublishedFileEntry } from './types'
 import './App.css'
@@ -26,7 +27,10 @@ function startBrowserDownload(deliveryUrl: string, fileName: string) {
 
 function App() {
   const [agents, setAgents] = useState<ConnectedAgent[]>([])
+  const [catalogStorageNodeIds, setCatalogStorageNodeIds] = useState<string[]>([])
   const [catalogEntries, setCatalogEntries] = useState<PublishedFileEntry[]>([])
+  const [catalogNextCursor, setCatalogNextCursor] = useState<string | null>(null)
+  const [catalogHasMore, setCatalogHasMore] = useState(false)
   const [downloadRequests, setDownloadRequests] = useState<PublishedDownloadRequest[]>([])
   const [backendLogs, setBackendLogs] = useState<DiagnosticLogEntry[]>([])
   const [frontendLogs, setFrontendLogs] = useState<DiagnosticLogEntry[]>([])
@@ -36,6 +40,8 @@ function App() {
   const [catalogError, setCatalogError] = useState<string | null>(null)
   const [downloadRequestError, setDownloadRequestError] = useState<string | null>(null)
   const [isCatalogLoading, setIsCatalogLoading] = useState(false)
+  const [isLoadingMoreCatalog, setIsLoadingMoreCatalog] = useState(false)
+  const [isDiagnosticsExpanded, setIsDiagnosticsExpanded] = useState(false)
   const [requestingRelativePaths, setRequestingRelativePaths] = useState<string[]>([])
   const [isClearingDownloadRequests, setIsClearingDownloadRequests] = useState(false)
   const [cancellingRequestIds, setCancellingRequestIds] = useState<string[]>([])
@@ -43,7 +49,10 @@ function App() {
   const lastStatusFailureRef = useRef<string | null>(null)
   const lastCatalogFailureRef = useRef<string | null>(null)
   const lastDownloadRequestFailureRef = useRef<string | null>(null)
-  const lastCatalogNodeRef = useRef<string | null>(null)
+  const lastCatalogFolderRef = useRef<string | null>(null)
+  const catalogRequestSequenceRef = useRef(0)
+  const isCatalogRequestInFlightRef = useRef(false)
+  const catalogLoadedPageCountRef = useRef(1)
   const browserDownloadsAwaitingCompletionRef = useRef(new Set<string>())
 
   const addFrontendLog = useCallback((level: string, message: string) => {
@@ -60,13 +69,15 @@ function App() {
 
   const refreshStatus = useCallback(async () => {
     try {
-      const [latestAgents, latestBackendLogs] = await Promise.all([
+      const [latestAgents, latestBackendLogs, latestCatalogStorageNodeIds] = await Promise.all([
         getAgents(),
         getBackendLogs(),
+        getCatalogStorageNodes(),
       ])
 
       setAgents(latestAgents)
       setBackendLogs(latestBackendLogs)
+      setCatalogStorageNodeIds(latestCatalogStorageNodeIds)
       setStatusError(null)
       lastStatusFailureRef.current = null
 
@@ -89,40 +100,149 @@ function App() {
     }
   }, [addFrontendLog])
 
-  const refreshCatalog = useCallback(async (storageNodeId: string) => {
+  const loadCatalogPage = useCallback(async (
+    storageNodeId: string,
+    parentPath: string,
+    cursor: string | null,
+    append: boolean,
+  ) => {
     if (!storageNodeId) {
+      isCatalogRequestInFlightRef.current = false
       setCatalogEntries([])
+      setCatalogNextCursor(null)
+      setCatalogHasMore(false)
       setCatalogError(null)
       return
     }
 
-    setIsCatalogLoading(true)
+    const requestSequence = ++catalogRequestSequenceRef.current
+    isCatalogRequestInFlightRef.current = true
+
+    if (append) {
+      setIsLoadingMoreCatalog(true)
+    } else {
+      setIsCatalogLoading(true)
+      setIsLoadingMoreCatalog(false)
+    }
 
     try {
-      const latestEntries = await getFiles(storageNodeId)
-      setCatalogEntries(latestEntries)
+      const page = await getFolderPage(storageNodeId, parentPath, cursor)
+
+      if (requestSequence !== catalogRequestSequenceRef.current) {
+        return
+      }
+
+      setCatalogEntries((currentEntries) => append
+        ? [...currentEntries, ...page.entries]
+        : page.entries)
+      setCatalogNextCursor(page.nextCursor)
+      setCatalogHasMore(page.hasMore)
+      catalogLoadedPageCountRef.current = append
+        ? catalogLoadedPageCountRef.current + 1
+        : 1
       setCatalogError(null)
       lastCatalogFailureRef.current = null
 
-      if (lastCatalogNodeRef.current !== storageNodeId) {
-        const message = `Loaded ${latestEntries.length} catalog entries for NAS node ${storageNodeId}.`
+      const folderKey = `${storageNodeId}:${parentPath}`
+
+      if (!append && lastCatalogFolderRef.current !== folderKey) {
+        const message = `Loaded ${page.entries.length} catalog entries for ${storageNodeId}:${parentPath || '/'}.`
         console.info(message)
         addFrontendLog('Information', message)
-        lastCatalogNodeRef.current = storageNodeId
+        lastCatalogFolderRef.current = folderKey
       }
     } catch (error) {
+      if (requestSequence !== catalogRequestSequenceRef.current) {
+        return
+      }
+
       const message = error instanceof Error ? error.message : 'The catalog request failed.'
       setCatalogError(message)
 
       if (lastCatalogFailureRef.current !== message) {
-        console.error(`Could not load the catalog for NAS node ${storageNodeId}.`, error)
-        addFrontendLog('Error', `Could not load catalog for ${storageNodeId}: ${message}`)
+        console.error(`Could not load the catalog folder ${parentPath} for NAS node ${storageNodeId}.`, error)
+        addFrontendLog('Error', `Could not load catalog folder ${parentPath || '/'} for ${storageNodeId}: ${message}`)
         lastCatalogFailureRef.current = message
       }
     } finally {
-      setIsCatalogLoading(false)
+      if (requestSequence === catalogRequestSequenceRef.current) {
+        isCatalogRequestInFlightRef.current = false
+        if (append) {
+          setIsLoadingMoreCatalog(false)
+        } else {
+          setIsCatalogLoading(false)
+        }
+      }
     }
   }, [addFrontendLog])
+
+  const refreshCatalog = useCallback(async (storageNodeId: string, parentPath: string) => {
+    const pageCountToRefresh = catalogLoadedPageCountRef.current
+
+    if (!storageNodeId || pageCountToRefresh <= 1) {
+      await loadCatalogPage(storageNodeId, parentPath, null, false)
+      return
+    }
+
+    const requestSequence = ++catalogRequestSequenceRef.current
+    isCatalogRequestInFlightRef.current = true
+    setIsCatalogLoading(true)
+    setIsLoadingMoreCatalog(false)
+
+    try {
+      const refreshedEntries: PublishedFileEntry[] = []
+      let cursor: string | null = null
+      let lastPage = null as Awaited<ReturnType<typeof getFolderPage>> | null
+      let refreshedPageCount = 0
+
+      for (let pageNumber = 0; pageNumber < pageCountToRefresh; pageNumber++) {
+        const page = await getFolderPage(storageNodeId, parentPath, cursor)
+
+        if (requestSequence !== catalogRequestSequenceRef.current) {
+          return
+        }
+
+        refreshedEntries.push(...page.entries)
+        lastPage = page
+        refreshedPageCount++
+
+        if (!page.hasMore || !page.nextCursor) {
+          break
+        }
+
+        cursor = page.nextCursor
+      }
+
+      if (requestSequence !== catalogRequestSequenceRef.current || !lastPage) {
+        return
+      }
+
+      catalogLoadedPageCountRef.current = refreshedPageCount
+      setCatalogEntries(refreshedEntries)
+      setCatalogNextCursor(lastPage.nextCursor)
+      setCatalogHasMore(lastPage.hasMore)
+      setCatalogError(null)
+      lastCatalogFailureRef.current = null
+    } catch (error) {
+      if (requestSequence !== catalogRequestSequenceRef.current) {
+        return
+      }
+
+      const message = error instanceof Error ? error.message : 'The catalog request failed.'
+      setCatalogError(message)
+
+      if (lastCatalogFailureRef.current !== message) {
+        console.error(`Could not refresh the catalog folder ${parentPath} for NAS node ${storageNodeId}.`, error)
+        addFrontendLog('Error', `Could not refresh catalog folder ${parentPath || '/'} for ${storageNodeId}: ${message}`)
+        lastCatalogFailureRef.current = message
+      }
+    } finally {
+      if (requestSequence === catalogRequestSequenceRef.current) {
+        isCatalogRequestInFlightRef.current = false
+        setIsCatalogLoading(false)
+      }
+    }
+  }, [addFrontendLog, loadCatalogPage])
 
   const refreshDownloadRequests = useCallback(async (storageNodeId: string) => {
     if (!storageNodeId) {
@@ -161,20 +281,37 @@ function App() {
     return () => window.clearInterval(refreshTimer)
   }, [addFrontendLog, refreshStatus])
 
+  const availableStorageNodeIds = useMemo(() => Array.from(new Set([
+    ...agents.map((agent) => agent.storageNodeId),
+    ...catalogStorageNodeIds,
+  ])).sort((left, right) => left.localeCompare(right)), [agents, catalogStorageNodeIds])
+
   useEffect(() => {
     setSelectedStorageNodeId((currentSelection) => {
-      if (currentSelection && agents.some((agent) => agent.storageNodeId === currentSelection)) {
+      if (currentSelection && availableStorageNodeIds.includes(currentSelection)) {
         return currentSelection
       }
 
-      return agents[0]?.storageNodeId ?? ''
+      return availableStorageNodeIds[0] ?? ''
     })
-  }, [agents])
+  }, [availableStorageNodeIds])
+
+  const navigateToFolder = useCallback((folderPath: string) => {
+    catalogRequestSequenceRef.current++
+    catalogLoadedPageCountRef.current = 1
+    setCurrentFolderPath(folderPath)
+    setCatalogEntries([])
+    setCatalogNextCursor(null)
+    setCatalogHasMore(false)
+    setIsLoadingMoreCatalog(false)
+  }, [])
 
   useEffect(() => {
-    setCurrentFolderPath(rootFolderPath)
+    navigateToFolder(rootFolderPath)
+  }, [navigateToFolder, selectedStorageNodeId])
+
+  useEffect(() => {
     setDownloadRequests([])
-    void refreshCatalog(selectedStorageNodeId)
     void refreshDownloadRequests(selectedStorageNodeId)
 
     if (!selectedStorageNodeId) {
@@ -182,19 +319,29 @@ function App() {
     }
 
     const refreshTimer = window.setInterval(() => {
-      void refreshCatalog(selectedStorageNodeId)
       void refreshDownloadRequests(selectedStorageNodeId)
     }, 2000)
 
     return () => window.clearInterval(refreshTimer)
-  }, [refreshCatalog, refreshDownloadRequests, selectedStorageNodeId])
+  }, [refreshDownloadRequests, selectedStorageNodeId])
 
   useEffect(() => {
-    if (currentFolderPath && !catalogEntries.some((entry) =>
-      entry.isDirectory && entry.relativePath === currentFolderPath)) {
-      setCurrentFolderPath(rootFolderPath)
+    void refreshCatalog(selectedStorageNodeId, currentFolderPath)
+  }, [currentFolderPath, refreshCatalog, selectedStorageNodeId])
+
+  useEffect(() => {
+    if (!selectedStorageNodeId) {
+      return undefined
     }
-  }, [catalogEntries, currentFolderPath])
+
+    const refreshTimer = window.setInterval(() => {
+      if (!isCatalogRequestInFlightRef.current) {
+        void refreshCatalog(selectedStorageNodeId, currentFolderPath)
+      }
+    }, 2000)
+
+    return () => window.clearInterval(refreshTimer)
+  }, [currentFolderPath, refreshCatalog, selectedStorageNodeId])
 
   useEffect(() => {
     for (const request of downloadRequests) {
@@ -204,6 +351,14 @@ function App() {
 
       if (request.status === 'Ready') {
         browserDownloadsAwaitingCompletionRef.current.delete(request.requestId)
+        setCatalogEntries((currentEntries) => currentEntries.map((entry) =>
+          entry.relativePath === request.relativePath ? { ...entry, isCached: true } : entry))
+
+        if (request.storageNodeId === selectedStorageNodeId &&
+            getParentFolderPath(request.relativePath) === currentFolderPath) {
+          void refreshCatalog(selectedStorageNodeId, currentFolderPath)
+        }
+
         startBrowserDownload(getDownloadUrl(request.requestId), request.fileName)
         addFrontendLog('Information', 'S3 upload completed and the browser download started for ' + request.relativePath + '.')
       } else if (request.status === 'Failed' || request.status === 'Cancelled') {
@@ -212,13 +367,7 @@ function App() {
         addFrontendLog('Warning', 'The browser download was not started because delivery ' + reason + ' for ' + request.relativePath + '.')
       }
     }
-  }, [addFrontendLog, downloadRequests])
-
-  const visibleEntries = useMemo(() => {
-    return catalogEntries
-      .filter((entry) => getParentFolderPath(entry.relativePath) === currentFolderPath)
-      .sort(compareEntries)
-  }, [catalogEntries, currentFolderPath])
+  }, [addFrontendLog, currentFolderPath, downloadRequests, refreshCatalog, selectedStorageNodeId])
 
   const breadcrumbs = getBreadcrumbs(currentFolderPath)
   const diagnostics = [...frontendLogs, ...backendLogs]
@@ -226,7 +375,6 @@ function App() {
 
   const handleStorageNodeChanged = (storageNodeId: string) => {
     setSelectedStorageNodeId(storageNodeId)
-    setCurrentFolderPath(rootFolderPath)
   }
 
   const refreshAll = () => {
@@ -234,8 +382,17 @@ function App() {
     console.info(message)
     addFrontendLog('Information', message)
     void refreshStatus()
-    void refreshCatalog(selectedStorageNodeId)
+    void refreshCatalog(selectedStorageNodeId, currentFolderPath)
     void refreshDownloadRequests(selectedStorageNodeId)
+  }
+
+  const handleLoadMoreCatalog = () => {
+    if (!selectedStorageNodeId || !catalogHasMore || !catalogNextCursor ||
+        isCatalogLoading || isLoadingMoreCatalog || isCatalogRequestInFlightRef.current) {
+      return
+    }
+
+    void loadCatalogPage(selectedStorageNodeId, currentFolderPath, catalogNextCursor, true)
   }
 
   const handleDownload = async (entry: PublishedFileEntry) => {
@@ -256,6 +413,8 @@ function App() {
       let message: string
 
       if (request.status === 'Ready') {
+        setCatalogEntries((currentEntries) => currentEntries.map((currentEntry) =>
+          currentEntry.relativePath === entry.relativePath ? { ...currentEntry, isCached: true } : currentEntry))
         startBrowserDownload(getDownloadUrl(request.requestId), request.fileName)
         message = 'Reused the current S3 upload and started the browser download for ' + entry.relativePath + '.'
       } else if (request.status === 'Failed') {
@@ -359,8 +518,8 @@ function App() {
           <button type="button" onClick={refreshAll}>Refresh now</button>
         </div>
 
-        {agents.length === 0 ? (
-          <p className="empty-state">No NAS Agents have connected since this backend was started, so there is no catalog to browse yet.</p>
+        {availableStorageNodeIds.length === 0 ? (
+          <p className="empty-state">No NAS Agent or published catalog is available to browse yet.</p>
         ) : (
           <>
             <label className="field-label" htmlFor="storage-node">NAS storage node</label>
@@ -369,11 +528,15 @@ function App() {
               value={selectedStorageNodeId}
               onChange={(event) => handleStorageNodeChanged(event.target.value)}
             >
-              {agents.map((agent) => (
-                <option key={agent.storageNodeId} value={agent.storageNodeId}>
-                  {agent.storageNodeId} ({agent.connectionState})
-                </option>
-              ))}
+              {availableStorageNodeIds.map((storageNodeId) => {
+                const agent = agents.find((candidate) => candidate.storageNodeId === storageNodeId)
+
+                return (
+                  <option key={storageNodeId} value={storageNodeId}>
+                    {storageNodeId} ({agent?.connectionState ?? 'published catalog'})
+                  </option>
+                )
+              })}
             </select>
 
             {catalogError && (
@@ -387,7 +550,7 @@ function App() {
                 <button
                   type="button"
                   className={currentFolderPath ? 'breadcrumb-button' : 'breadcrumb-button current'}
-                  onClick={() => setCurrentFolderPath(rootFolderPath)}
+                  onClick={() => navigateToFolder(rootFolderPath)}
                   aria-current={currentFolderPath ? undefined : 'page'}
                 >
                   {selectedStorageNodeId}
@@ -398,7 +561,7 @@ function App() {
                     <button
                       type="button"
                       className={breadcrumb.path === currentFolderPath ? 'breadcrumb-button current' : 'breadcrumb-button'}
-                      onClick={() => setCurrentFolderPath(breadcrumb.path)}
+                      onClick={() => navigateToFolder(breadcrumb.path)}
                       aria-current={breadcrumb.path === currentFolderPath ? 'page' : undefined}
                     >
                       {breadcrumb.name}
@@ -407,11 +570,13 @@ function App() {
                 ))}
               </nav>
               <span className="subtle">
-                {isCatalogLoading ? 'Refreshing catalog...' : `${visibleEntries.length} item${visibleEntries.length === 1 ? '' : 's'}`}
+                {isCatalogLoading
+                  ? 'Refreshing folder...'
+                  : `${catalogEntries.length} loaded item${catalogEntries.length === 1 ? '' : 's'}${catalogHasMore ? ' · more available' : ''}`}
               </span>
             </div>
 
-            {visibleEntries.length === 0 ? (
+            {catalogEntries.length === 0 ? (
               <p className="empty-state">
                 {isCatalogLoading ? 'Loading catalog...' : 'This folder has no published items.'}
               </p>
@@ -429,14 +594,14 @@ function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleEntries.map((entry) => (
+                    {catalogEntries.map((entry) => (
                       <tr key={entry.relativePath}>
                         <td>
                           {entry.isDirectory ? (
                             <button
                               type="button"
                               className="entry-button folder"
-                              onClick={() => setCurrentFolderPath(entry.relativePath)}
+                              onClick={() => navigateToFolder(entry.relativePath)}
                             >
                               {entry.name}
                             </button>
@@ -478,175 +643,203 @@ function App() {
                 </table>
               </div>
             )}
+
+            {catalogHasMore && (
+              <div className="catalog-pagination">
+                <button
+                  type="button"
+                  className="load-more-button"
+                  disabled={isCatalogLoading || isLoadingMoreCatalog}
+                  onClick={handleLoadMoreCatalog}
+                >
+                  {isLoadingMoreCatalog ? 'Loading more...' : 'Load more'}
+                </button>
+              </div>
+            )}
           </>
         )}
       </section>
 
-      <section className="panel">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Download requests</p>
-            <h2>S3 delivery jobs</h2>
-          </div>
-          <div>
-            <span className="subtle">The connector reports upload state and final object location</span>
-            <button
-              type="button"
-              disabled={!selectedStorageNodeId || isClearingDownloadRequests}
-              onClick={() => void handleClearDownloadRequests()}
-            >
-              {isClearingDownloadRequests ? 'Clearing...' : 'Clear queue and request history'}
-            </button>
-          </div>
-        </div>
+      <section className="panel diagnostics-panel">
+        <button
+          type="button"
+          className="diagnostics-toggle"
+          aria-expanded={isDiagnosticsExpanded}
+          aria-controls="diagnostics-content"
+          onClick={() => setIsDiagnosticsExpanded((isExpanded) => !isExpanded)}
+        >
+          <span className="diagnostics-toggle-label">
+            <span className="eyebrow">Diagnostics</span>
+            <span className="diagnostics-toggle-title">Jobs, agent status, and recent logs</span>
+          </span>
+          <span className={`diagnostics-chevron ${isDiagnosticsExpanded ? 'expanded' : ''}`} aria-hidden="true">⌄</span>
+        </button>
 
-        {downloadRequestError && (
-          <p className="catalog-error" aria-live="polite">
-            Could not load download request status: {downloadRequestError}
-          </p>
-        )}
+        {isDiagnosticsExpanded && (
+          <div id="diagnostics-content" className="diagnostics-content">
+            <section className="diagnostics-block">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">Download requests</p>
+                  <h2>S3 delivery jobs</h2>
+                </div>
+                <div className="diagnostics-block-actions">
+                  <span className="subtle">The connector reports upload state and final object location</span>
+                  <button
+                    type="button"
+                    disabled={!selectedStorageNodeId || isClearingDownloadRequests}
+                    onClick={() => void handleClearDownloadRequests()}
+                  >
+                    {isClearingDownloadRequests ? 'Clearing...' : 'Clear queue and request history'}
+                  </button>
+                </div>
+              </div>
 
-        {!selectedStorageNodeId ? (
-          <p className="empty-state">Select a connected NAS node to see its download requests.</p>
-        ) : downloadRequests.length === 0 ? (
-          <p className="empty-state">No download requests have been created for this NAS node.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>File</th>
-                  <th>Status</th>
-                  <th>Connector job</th>
-                  <th>Transfer</th>
-                  <th>Object</th>
-                  <th>Action</th>
-                  <th>Details</th>
-                </tr>
-              </thead>
-              <tbody>
-                {downloadRequests.slice(0, 10).map((request) => (
-                  <tr key={request.requestId}>
-                    <td>{request.relativePath}</td>
-                    <td><span className={`status ${request.status.toLowerCase()}`}>{request.status}</span></td>
-                    <td>{request.connectorJobId ?? '-'}</td>
-                    <td>{formatTransferProgress(request.bytesTransferred, request.totalBytes)}</td>
-                    <td>
-                      {request.status === 'Ready' && request.objectKey ? (
-                        <a className="delivery-link" href={getDownloadUrl(request.requestId)} download={request.fileName}>Download file</a>
-                      ) : (
-                        request.objectKey ?? '-'
-                      )}
-                    </td>
-                    <td>
-                      {isCancellable(request.status) ? (
-                        <button
-                          type="button"
-                          className="cancel-button"
-                          disabled={isClearingDownloadRequests || cancellingRequestIds.includes(request.requestId)}
-                          onClick={() => void handleCancelDownloadRequest(request)}
-                        >
-                          {cancellingRequestIds.includes(request.requestId) ? 'Cancelling...' : 'Cancel'}
-                        </button>
-                      ) : '-'}
-                    </td>
-                    <td>{request.failureMessage ?? '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+              {downloadRequestError && (
+                <p className="catalog-error" aria-live="polite">
+                  Could not load download request status: {downloadRequestError}
+                </p>
+              )}
 
-      <section className="panel">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Live status</p>
-            <h2>Known NAS Agents</h2>
-          </div>
-          <span className="subtle">Updates every second</span>
-        </div>
+              {!selectedStorageNodeId ? (
+                <p className="empty-state">Select a NAS node to see its download requests.</p>
+              ) : downloadRequests.length === 0 ? (
+                <p className="empty-state">No download requests have been created for this NAS node.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>File</th>
+                        <th>Status</th>
+                        <th>Connector job</th>
+                        <th>Transfer</th>
+                        <th>Object</th>
+                        <th>Action</th>
+                        <th>Details</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {downloadRequests.slice(0, 10).map((request) => (
+                        <tr key={request.requestId}>
+                          <td>{request.relativePath}</td>
+                          <td><span className={`status ${request.status.toLowerCase()}`}>{request.status}</span></td>
+                          <td>{request.connectorJobId ?? '-'}</td>
+                          <td>{formatTransferProgress(request.bytesTransferred, request.totalBytes)}</td>
+                          <td>
+                            {request.status === 'Ready' && request.objectKey ? (
+                              <a className="delivery-link" href={getDownloadUrl(request.requestId)} download={request.fileName}>Download file</a>
+                            ) : (
+                              request.objectKey ?? '-'
+                            )}
+                          </td>
+                          <td>
+                            {isCancellable(request.status) ? (
+                              <button
+                                type="button"
+                                className="cancel-button"
+                                disabled={isClearingDownloadRequests || cancellingRequestIds.includes(request.requestId)}
+                                onClick={() => void handleCancelDownloadRequest(request)}
+                              >
+                                {cancellingRequestIds.includes(request.requestId) ? 'Cancelling...' : 'Cancel'}
+                              </button>
+                            ) : '-'}
+                          </td>
+                          <td>{request.failureMessage ?? '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
 
-        {agents.length === 0 ? (
-          <p className="empty-state">No NAS Agents have connected since this backend was started.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>Storage node</th>
-                  <th>Agent</th>
-                  <th>Status</th>
-                  <th>Connected UTC</th>
-                  <th>Disconnected UTC</th>
-                  <th>Reason</th>
-                </tr>
-              </thead>
-              <tbody>
-                {agents.map((agent) => (
-                  <tr key={agent.storageNodeId}>
-                    <td>{agent.storageNodeId}</td>
-                    <td>{agent.agentName}</td>
-                    <td>
-                      <span className={`status ${agent.connectionState.toLowerCase()}`}>
-                        {agent.connectionState}
-                      </span>
-                    </td>
-                    <td>{formatUtc(agent.connectedUtc)}</td>
-                    <td>{formatUtc(agent.disconnectedUtc)}</td>
-                    <td>{agent.disconnectReason ?? '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
+            <section className="diagnostics-block">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">Live status</p>
+                  <h2>Known NAS Agents</h2>
+                </div>
+                <span className="subtle">Updates every second</span>
+              </div>
 
-      <section className="panel">
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Diagnostics</p>
-            <h2>Recent web logs</h2>
-          </div>
-          <span className="subtle">Newest first</span>
-        </div>
+              {agents.length === 0 ? (
+                <p className="empty-state">No NAS Agents have connected since this backend was started.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Storage node</th>
+                        <th>Agent</th>
+                        <th>Status</th>
+                        <th>Connected UTC</th>
+                        <th>Disconnected UTC</th>
+                        <th>Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {agents.map((agent) => (
+                        <tr key={agent.storageNodeId}>
+                          <td>{agent.storageNodeId}</td>
+                          <td>{agent.agentName}</td>
+                          <td>
+                            <span className={`status ${agent.connectionState.toLowerCase()}`}>
+                              {agent.connectionState}
+                            </span>
+                          </td>
+                          <td>{formatUtc(agent.connectedUtc)}</td>
+                          <td>{formatUtc(agent.disconnectedUtc)}</td>
+                          <td>{agent.disconnectReason ?? '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
 
-        {diagnostics.length === 0 ? (
-          <p className="empty-state">No diagnostic events have been recorded.</p>
-        ) : (
-          <div className="table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  <th>UTC</th>
-                  <th>Level</th>
-                  <th>Component</th>
-                  <th>Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {diagnostics.map((entry, index) => (
-                  <tr key={`${entry.timestampUtc}-${entry.component}-${index}`}>
-                    <td>{formatUtc(entry.timestampUtc)}</td>
-                    <td className={entry.level.toLowerCase()}>{entry.level}</td>
-                    <td>{entry.component}</td>
-                    <td>{entry.message}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <section className="diagnostics-block">
+              <div className="section-heading">
+                <div>
+                  <p className="eyebrow">Web logs</p>
+                  <h2>Recent web logs</h2>
+                </div>
+                <span className="subtle">Newest first</span>
+              </div>
+
+              {diagnostics.length === 0 ? (
+                <p className="empty-state">No diagnostic events have been recorded.</p>
+              ) : (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>UTC</th>
+                        <th>Level</th>
+                        <th>Component</th>
+                        <th>Message</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diagnostics.map((entry, index) => (
+                        <tr key={`${entry.timestampUtc}-${entry.component}-${index}`}>
+                          <td>{formatUtc(entry.timestampUtc)}</td>
+                          <td className={entry.level.toLowerCase()}>{entry.level}</td>
+                          <td>{entry.component}</td>
+                          <td>{entry.message}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
           </div>
         )}
       </section>
     </main>
   )
-}
-
-function getParentFolderPath(relativePath: string): string {
-  const separatorIndex = relativePath.lastIndexOf('/')
-  return separatorIndex === -1 ? rootFolderPath : relativePath.slice(0, separatorIndex)
 }
 
 function getBreadcrumbs(folderPath: string): Array<{ name: string, path: string }> {
@@ -658,12 +851,9 @@ function getBreadcrumbs(folderPath: string): Array<{ name: string, path: string 
   }))
 }
 
-function compareEntries(left: PublishedFileEntry, right: PublishedFileEntry): number {
-  if (left.isDirectory !== right.isDirectory) {
-    return left.isDirectory ? -1 : 1
-  }
-
-  return left.name.localeCompare(right.name, undefined, { sensitivity: 'base' })
+function getParentFolderPath(relativePath: string): string {
+  const separatorIndex = relativePath.lastIndexOf('/')
+  return separatorIndex < 0 ? rootFolderPath : relativePath.slice(0, separatorIndex)
 }
 
 function formatFileSize(sizeBytes: number | null): string {

@@ -22,7 +22,10 @@ builder.Logging.AddSimpleConsole(options =>
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
-builder.Services.AddSignalR();
+// A bounded 500-entry scan batch can exceed SignalR's 32 KiB default when it contains
+// long NAS paths. This remains far below a complete-catalog snapshot while supporting
+// the scan protocol's configured batch size.
+builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 2 * 1024 * 1024);
 var connectionString = builder.Configuration.GetConnectionString("FileSync")
     ?? throw new InvalidOperationException("The FileSync database connection string is required.");
 builder.Services.AddDbContext<FileSyncDbContext>(options =>
@@ -45,6 +48,7 @@ builder.Services.AddScoped<InventoryRepository>();
 builder.Services.AddScoped<FileCatalogService>();
 builder.Services.AddScoped<FileRequestService>();
 builder.Services.AddScoped<S3ObjectDownloadService>();
+builder.Services.AddScoped<DevelopmentCatalogSeedService>();
 
 var app = builder.Build();
 
@@ -53,7 +57,13 @@ Directory.CreateDirectory(Path.Combine(app.Environment.ContentRootPath, "App_Dat
 await using (var scope = app.Services.CreateAsyncScope())
 {
     var database = scope.ServiceProvider.GetRequiredService<FileSyncDbContext>();
-    await DevelopmentDatabaseInitializer.InitializeAsync(database);
+    var hasLegacyDevelopmentSchema = await DevelopmentDatabaseInitializer.InitializeAsync(database);
+
+    if (hasLegacyDevelopmentSchema)
+    {
+        var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Database");
+        logger.LogWarning("The development database uses the legacy EnsureCreated schema. Rebuild it with POST /api/development/reset-database?rebuildSchema=true before using catalog paging.");
+    }
 }
 
 app.MapControllers();

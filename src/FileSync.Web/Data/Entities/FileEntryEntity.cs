@@ -13,7 +13,11 @@ public sealed class FileEntryEntity
 
     public string RelativePath { get; set; } = string.Empty;
 
+    public string ParentRelativePath { get; set; } = string.Empty;
+
     public string Name { get; set; } = string.Empty;
+
+    public string NameSortKey { get; set; } = string.Empty;
 
     public bool IsDirectory { get; set; }
 
@@ -22,6 +26,8 @@ public sealed class FileEntryEntity
     public DateTime LastModifiedUtc { get; set; }
 
     public DateTime LastScannedUtc { get; set; }
+
+    public long? LastSeenScanId { get; set; }
 
     public bool Exists { get; set; }
 }

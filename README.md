@@ -6,7 +6,37 @@ The backend and browser application that accepts NAS connector connections and d
 
 The basic web backend hosts the SignalR hub at `http://localhost:5000/hubs/agent`. It keeps connected NAS Agents in memory and exposes them through `GET /api/agents`.
 
-The inventory slice persists complete scan snapshots and incremental watcher changes to the local development SQLite database. Read the current table of contents through `GET /api/files?storageNodeId=<node-id>`. Clear development inventory with `POST /api/development/reset-database`.
+The inventory slice persists bounded full-scan batches and incremental watcher changes to the local development SQLite database. A scan is reconciled only after the connector explicitly completes it, so an interrupted scan never hides unseen files. Read the current table of contents through `GET /api/files?storageNodeId=<node-id>`. Clear development inventory with `POST /api/development/reset-database`. The catalog-paging schema now uses EF migrations; after updating from the earlier development schema, call `POST /api/development/reset-database?rebuildSchema=true` once, then reseed or let the connector publish a fresh inventory.
+
+## Folder paging API
+
+`GET /api/folders` returns only direct children of one folder. It accepts `storageNodeId`, optional `parentPath` (the root is an empty string), optional opaque `cursor`, and `pageSize` from 1 to 500 (default 100). Results are folders first, then a stable normalized name key and relative path. The response includes `entries`, `hasMore`, and `nextCursor`; pass that cursor unchanged to load the next page.
+
+```text
+GET /api/folders?storageNodeId=seed-catalog&parentPath=Catalog-0000/Section-00/Batch-000000&pageSize=100
+```
+
+The React browser uses this endpoint for the selected folder and exposes **Load more** when a cursor is available. `GET /api/storage-nodes` lists persisted catalog nodes so a synthetic fixture can be browsed without a connected NAS Agent. `GET /api/files` remains only for the baseline comparison and will be removed later.
+
+## Large-catalog development fixture
+
+Seed a deterministic, synthetic catalog directly into SQLite without creating files on a NAS or using SignalR. The endpoint is available only when ASP.NET Core runs in the `Development` environment. It inserts in batches of 1,000 and generates a three-level hierarchy (`Catalog` / `Section` / `Batch`) so root and deep-folder queries can be measured later. A 100,000-file seed produces about 100 top-level catalogs and 400 leaf batches, each containing up to 250 files.
+
+```powershell
+$seed = @{
+  storageNodeId = 'seed-catalog'
+  fileCount = 100000
+  filesPerLeafFolder = 250
+  replaceExisting = $true
+} | ConvertTo-Json
+
+Invoke-RestMethod -Method Post `
+  -Uri 'http://localhost:5000/api/development/seed-catalog' `
+  -ContentType 'application/json' `
+  -Body $seed
+```
+
+`fileCount` may be between 1 and 1,000,000. A second request for the same node is rejected unless `replaceExisting` is explicitly `true`; replacement also clears that node's development download requests. Use `POST /api/development/reset-database` to clear all development inventory and requests.
 
 The React frontend is in `src/FileSync.Web/ClientApp`. It displays connected agents, backend diagnostics, a simple folder browser, and **Download** actions. Download creates a persisted request, and the connector uploads the file to S3. The request list shows `Uploading`, `Ready`, or `Failed`, along with the final object key or configured public URL.
 

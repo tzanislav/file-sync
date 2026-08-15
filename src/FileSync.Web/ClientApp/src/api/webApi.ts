@@ -2,8 +2,8 @@ import type {
   ConnectedAgent,
   DiagnosticLogEntry,
   DownloadRequestResetResult,
+  PublishedFolderPage,
   PublishedDownloadRequest,
-  PublishedFileEntry,
 } from '../types'
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? ''
@@ -16,9 +16,22 @@ export function getBackendLogs(): Promise<DiagnosticLogEntry[]> {
   return getJson<DiagnosticLogEntry[]>('/api/logs')
 }
 
-export function getFiles(storageNodeId: string): Promise<PublishedFileEntry[]> {
-  const query = new URLSearchParams({ storageNodeId })
-  return getJson<PublishedFileEntry[]>(`/api/files?${query.toString()}`)
+export function getCatalogStorageNodes(): Promise<string[]> {
+  return getJson<string[]>('/api/storage-nodes')
+}
+
+export function getFolderPage(
+  storageNodeId: string,
+  parentPath: string,
+  cursor?: string | null,
+): Promise<PublishedFolderPage> {
+  const query = new URLSearchParams({ storageNodeId, parentPath, pageSize: '100' })
+
+  if (cursor) {
+    query.set('cursor', cursor)
+  }
+
+  return getJson<PublishedFolderPage>(`/api/folders?${query.toString()}`)
 }
 
 export function getDownloadRequests(storageNodeId: string): Promise<PublishedDownloadRequest[]> {
