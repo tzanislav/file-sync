@@ -19,6 +19,8 @@ public sealed class FileEntryEntity
 
     public string NameSortKey { get; set; } = string.Empty;
 
+    public int NameSortKeyVersion { get; set; }
+
     public bool IsDirectory { get; set; }
 
     public long? SizeBytes { get; set; }

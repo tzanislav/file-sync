@@ -114,8 +114,28 @@ function Import-FileSyncEnvironment {
     Write-Host 'Loaded File Sync development environment from .env.'
 }
 
+function Remove-LegacyFileServerEnvironment {
+    # Older File Sync .env files used FILE_SERVER_* names. dotenv does not
+    # overwrite inherited values, so a long-lived VS Code PowerShell session
+    # could make Adimari's File Server use File Sync's files-sync/ prefix
+    # instead of its own Backend/.env files/ prefix.
+    foreach ($name in @(
+        'FILE_SERVER_AWS_ACCESS_KEY_ID',
+        'FILE_SERVER_AWS_SECRET_ACCESS_KEY',
+        'FILE_SERVER_AWS_REGION',
+        'FILE_SERVER_AWS_BUCKET',
+        'FILE_SERVER_S3_PREFIX',
+        'FILE_SERVER_PUBLIC_BASE_URL',
+        'FILE_SERVER_DEV_BASE_URL',
+        'FILE_SERVER_CONNECTOR_KEY'
+    )) {
+        [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+    }
+}
+
 # Start Adimari before importing File Sync variables. Its backend loads its own
 # Backend/.env with dotenv and must not inherit File Sync's similarly named S3 settings.
+Remove-LegacyFileServerEnvironment
 $runningServices = @(
     Start-DevelopmentProcess -Name 'adimari-backend' -Port 5001 -FilePath $nodeCommand -ArgumentLine 'server.js' -WorkingDirectory $adimariBackendDirectory
     Start-DevelopmentProcess -Name 'adimari-frontend' -Port 5173 -FilePath $npmCommand -ArgumentLine 'run dev -- --host localhost --port 5173' -WorkingDirectory $adimariFrontendDirectory

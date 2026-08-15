@@ -56,7 +56,7 @@ public sealed class S3ObjectDownloadService
             string.IsNullOrWhiteSpace(_options.BucketName))
         {
             throw new InvalidOperationException(
-                "Web S3 configuration is incomplete. Set S3 values or FILE_SERVER_AWS_ACCESS_KEY_ID, FILE_SERVER_AWS_SECRET_ACCESS_KEY, FILE_SERVER_AWS_REGION, and FILE_SERVER_BUCKET_NAME.");
+                "Web S3 configuration is incomplete. Set S3 values or NAS_EXPLORER_AWS_ACCESS_KEY_ID, NAS_EXPLORER_AWS_SECRET_ACCESS_KEY, NAS_EXPLORER_AWS_REGION, and NAS_EXPLORER_BUCKET_NAME.");
         }
     }
 }

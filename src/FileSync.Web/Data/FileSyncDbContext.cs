@@ -38,7 +38,8 @@ public sealed class FileSyncDbContext : DbContext
             entity.Property(fileEntry => fileEntry.RelativePath).HasMaxLength(2000);
             entity.Property(fileEntry => fileEntry.ParentRelativePath).HasMaxLength(2000);
             entity.Property(fileEntry => fileEntry.Name).HasMaxLength(500);
-            entity.Property(fileEntry => fileEntry.NameSortKey).HasMaxLength(1000);
+            entity.Property(fileEntry => fileEntry.NameSortKey).HasMaxLength(2000);
+            entity.Property(fileEntry => fileEntry.NameSortKeyVersion).HasDefaultValue(1);
             entity.HasIndex(fileEntry => new { fileEntry.StorageNodeId, fileEntry.RelativePath }).IsUnique();
             entity.HasIndex(fileEntry => new
                 {

@@ -5,9 +5,14 @@ using FileSync.Web.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using Microsoft.AspNetCore.Http.Features;
 using System.Text.Json.Serialization;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// Keep Kestrel aligned with the multipart limit below; otherwise its smaller default rejects
+// high-resolution photo batches before the upload controller can stream them to staging storage.
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 1024L * 1024 * 1024);
 
 var firebaseProjectId = builder.Configuration["FIREBASE_PROJECT_ID"];
 
@@ -17,12 +22,12 @@ if (string.IsNullOrWhiteSpace(firebaseProjectId))
         "The FIREBASE_PROJECT_ID environment variable is required to protect browser API access.");
 }
 
-var connectorKey = builder.Configuration["FILE_SERVER_CONNECTOR_KEY"];
+var connectorKey = builder.Configuration["NAS_EXPLORER_CONNECTOR_KEY"];
 
 if (string.IsNullOrWhiteSpace(connectorKey))
 {
     throw new InvalidOperationException(
-        "The FILE_SERVER_CONNECTOR_KEY environment variable is required to start the web backend.");
+        "The NAS_EXPLORER_CONNECTOR_KEY environment variable is required to start the web backend.");
 }
 
 // Local S3 overrides stay outside source control. Process environment values remain
@@ -80,6 +85,9 @@ builder.Services.AddCors(options =>
 // long NAS paths. This remains far below a complete-catalog snapshot while supporting
 // the scan protocol's configured batch size.
 builder.Services.AddSignalR(options => options.MaximumReceiveMessageSize = 2 * 1024 * 1024);
+// Phones commonly select several high-resolution photos in one request. Keep the server-side limit
+// explicit and comfortably above the framework default while staged files are streamed to disk.
+builder.Services.Configure<FormOptions>(options => options.MultipartBodyLengthLimit = 1024L * 1024 * 1024);
 var connectionString = builder.Configuration.GetConnectionString("FileSync")
     ?? throw new InvalidOperationException("The FileSync database connection string is required.");
 builder.Services.AddDbContext<FileSyncDbContext>(options =>
@@ -88,12 +96,12 @@ builder.Services.AddOptions<S3Options>()
     .Configure<IConfiguration>((options, configuration) =>
     {
         configuration.GetSection(S3Options.SectionName).Bind(options);
-        options.AccessKeyId ??= configuration["FILE_SERVER_AWS_ACCESS_KEY_ID"];
-        options.SecretAccessKey ??= configuration["FILE_SERVER_AWS_SECRET_ACCESS_KEY"];
-        options.Region ??= configuration["FILE_SERVER_AWS_REGION"];
-        options.BucketName ??= configuration["FILE_SERVER_BUCKET_NAME"];
+        options.AccessKeyId ??= configuration["NAS_EXPLORER_AWS_ACCESS_KEY_ID"];
+        options.SecretAccessKey ??= configuration["NAS_EXPLORER_AWS_SECRET_ACCESS_KEY"];
+        options.Region ??= configuration["NAS_EXPLORER_AWS_REGION"];
+        options.BucketName ??= configuration["NAS_EXPLORER_BUCKET_NAME"];
         options.KeyPrefix = string.IsNullOrWhiteSpace(options.KeyPrefix)
-            ? configuration["FILE_SERVER_S3_PREFIX"] ?? string.Empty
+            ? configuration["NAS_EXPLORER_S3_PREFIX"] ?? string.Empty
             : options.KeyPrefix;
     });
 builder.Services.AddSingleton<ConnectedAgentRegistry>();
@@ -102,8 +110,12 @@ builder.Services.AddSingleton<BackendLogStore>();
 builder.Services.AddScoped<InventoryRepository>();
 builder.Services.AddScoped<FileCatalogService>();
 builder.Services.AddScoped<FileRequestService>();
+builder.Services.AddScoped<BrowserUploadService>();
 builder.Services.AddScoped<S3ObjectDownloadService>();
+builder.Services.AddHttpClient(nameof(AdimariShareLinkService));
+builder.Services.AddScoped<AdimariShareLinkService>();
 builder.Services.AddScoped<DevelopmentCatalogSeedService>();
+builder.Services.AddSingleton<BrowserUploadStagingService>();
 
 var app = builder.Build();
 
@@ -118,6 +130,16 @@ await using (var scope = app.Services.CreateAsyncScope())
     {
         var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Database");
         logger.LogWarning("The development database uses the legacy EnsureCreated schema. Rebuild it with POST /api/development/reset-database?rebuildSchema=true before using catalog paging.");
+    }
+    else
+    {
+        var updatedSortKeyCount = await CatalogSortKeyBackfill.ApplyAsync(database);
+
+        if (updatedSortKeyCount > 0)
+        {
+            var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Database");
+            logger.LogInformation("Rebuilt natural catalog sort keys for {UpdatedSortKeyCount} entries.", updatedSortKeyCount);
+        }
     }
 }
 

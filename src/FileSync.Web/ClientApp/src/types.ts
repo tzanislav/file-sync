@@ -37,6 +37,10 @@ export interface PublishedFolderPage {
   hasMore: boolean
 }
 
+export interface PublishedShareLink {
+  url: string
+}
+
 export type DownloadRequestStatus = 'Requested' | 'Accepted' | 'Queued' | 'Uploading' | 'Ready' | 'Failed' | 'Cancelled'
 
 export interface PublishedDownloadRequest {
@@ -65,4 +69,12 @@ export interface DownloadRequestResetResult {
   removedQueuedJobCount: number
   activeJobCancellationRequested: boolean
   resetUtc: string | null
+}
+
+export interface BrowserUploadResult {
+  fileName: string
+  length: number
+  isUploaded: boolean
+  relativePath: string | null
+  errorMessage: string | null
 }

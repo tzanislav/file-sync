@@ -2,8 +2,10 @@ import type {
   ConnectedAgent,
   DiagnosticLogEntry,
   DownloadRequestResetResult,
+  BrowserUploadResult,
   PublishedFolderPage,
   PublishedDownloadRequest,
+  PublishedShareLink,
 } from '../types'
 import { getFirebaseIdToken } from '../firebase'
 
@@ -50,6 +52,16 @@ export function createDownloadRequest(
   })
 }
 
+export function createShareLink(
+  storageNodeId: string,
+  relativePath: string,
+): Promise<PublishedShareLink> {
+  return postJson<PublishedShareLink>('/api/shares', {
+    storageNodeId,
+    relativePath,
+  })
+}
+
 export function clearDownloadRequests(storageNodeId: string): Promise<DownloadRequestResetResult> {
   return postJson<DownloadRequestResetResult>('/api/download-requests/reset', {
     storageNodeId,
@@ -58,6 +70,33 @@ export function clearDownloadRequests(storageNodeId: string): Promise<DownloadRe
 
 export function cancelDownloadRequest(requestId: string): Promise<PublishedDownloadRequest> {
   return postJson<PublishedDownloadRequest>(`/api/download-requests/${encodeURIComponent(requestId)}/cancel`, {})
+}
+
+export async function uploadFiles(
+  storageNodeId: string,
+  targetFolderPath: string,
+  files: File[],
+): Promise<BrowserUploadResult[]> {
+  const formData = new FormData()
+  formData.append('storageNodeId', storageNodeId)
+  formData.append('targetFolderPath', targetFolderPath)
+
+  for (const file of files) {
+    formData.append('files', file, file.name)
+  }
+
+  const response = await fetch(`${apiBaseUrl}/api/browser-uploads`, {
+    method: 'POST',
+    headers: await getAuthenticationHeaders(),
+    body: formData,
+  })
+
+  if (!response.ok) {
+    const responseText = await response.text()
+    throw new Error(responseText || `/api/browser-uploads returned HTTP ${response.status}.`)
+  }
+
+  return response.json() as Promise<BrowserUploadResult[]>
 }
 
 export async function downloadCompletedFile(requestId: string): Promise<Blob> {

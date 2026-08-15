@@ -286,6 +286,7 @@ public sealed class InventoryRepository
         target.Name = source.Name;
         target.ParentRelativePath = CatalogPath.GetParentRelativePath(target.RelativePath);
         target.NameSortKey = CatalogPath.GetNameSortKey(source.Name);
+        target.NameSortKeyVersion = CatalogPath.NameSortKeyVersion;
         target.IsDirectory = source.IsDirectory;
         target.SizeBytes = source.SizeBytes;
         target.LastModifiedUtc = source.LastModifiedUtc.UtcDateTime;

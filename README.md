@@ -6,9 +6,11 @@ The backend and browser application that accepts NAS connector connections and d
 
 The basic web backend hosts the SignalR hub at `http://localhost:5000/hubs/agent`. It keeps connected NAS Agents in memory and exposes them through `GET /api/agents`.
 
-Set `FILE_SERVER_CONNECTOR_KEY` in the backend `.env` to a long, static secret. The connector must use the same value when it registers a new SignalR connection; it is not sent with later hub calls.
+Set `NAS_EXPLORER_CONNECTOR_KEY` in the backend `.env` to a long, static secret. The connector must use the same value when it registers a new SignalR connection; it is not sent with later hub calls.
 
 Set `FIREBASE_PROJECT_ID` to the Firebase project used by Adimari. Every `/api/*` endpoint requires a valid Firebase ID token; the NAS connector hub at `/hubs/agent` remains authenticated only by its existing connector registration key. `FILE_SYNC_ALLOWED_ORIGINS` is a comma-separated allow-list for browsers that call the API from another origin. A reverse proxy may instead serve File Sync under the same Adimari origin.
+
+To enable public links from the explorer, set `NAS_EXPLORER_SHARE_API_BASE_URL` to the share-service backend origin (for local development, `http://localhost:5001`).
 
 The inventory slice persists bounded full-scan batches and incremental watcher changes to the local development SQLite database. A scan is reconciled only after the connector explicitly completes it, so an interrupted scan never hides unseen files. Read the current table of contents through `GET /api/files?storageNodeId=<node-id>`. Clear development inventory with `POST /api/development/reset-database`. The catalog-paging schema now uses EF migrations; after updating from the earlier development schema, call `POST /api/development/reset-database?rebuildSchema=true` once, then reseed or let the connector publish a fresh inventory.
 
@@ -42,7 +44,7 @@ Invoke-RestMethod -Method Post `
 
 `fileCount` may be between 1 and 1,000,000. A second request for the same node is rejected unless `replaceExisting` is explicitly `true`; replacement also clears that node's development download requests. Use `POST /api/development/reset-database` to clear all development inventory and requests.
 
-The React frontend is in `src/FileSync.Web/ClientApp`. It displays connected agents, backend diagnostics, a simple folder browser, and **Download** actions. Download creates a persisted request, and the connector uploads the file to S3. The request list shows `Uploading`, `Ready`, or `Failed`, along with the final object key or configured public URL.
+The React frontend is in `src/FileSync.Web/ClientApp`. It displays connected agents, backend diagnostics, a simple folder browser, **Upload files to this folder**, and **Download** actions. Upload accepts multiple selected files (including multi-photo gallery selections on phones), stages each file briefly on the Coordinator, and sends it through the connected NAS agent to the currently open folder. Existing NAS files are never overwritten: duplicate names receive a numeric suffix. Download creates a persisted request, and the connector uploads the file to S3. The request list shows `Uploading`, `Ready`, or `Failed`, along with the final object key or configured public URL.
 
 ## S3 reuse and browser download
 

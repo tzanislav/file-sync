@@ -3,14 +3,16 @@ import {
   cancelDownloadRequest,
   clearDownloadRequests,
   createDownloadRequest,
+  createShareLink,
   downloadCompletedFile,
   getAgents,
   getBackendLogs,
   getCatalogStorageNodes,
   getDownloadRequests,
   getFolderPage,
+  uploadFiles,
 } from './api/webApi'
-import type { ConnectedAgent, DiagnosticLogEntry, PublishedDownloadRequest, PublishedFileEntry } from './types'
+import type { BrowserUploadResult, ConnectedAgent, DiagnosticLogEntry, PublishedDownloadRequest, PublishedFileEntry } from './types'
 import './App.css'
 
 const rootFolderPath = ''
@@ -26,6 +28,26 @@ async function startBrowserDownload(requestId: string, fileName: string) {
   downloadLink.click()
   downloadLink.remove()
   URL.revokeObjectURL(deliveryUrl)
+}
+
+async function copyToClipboard(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text)
+    return
+  }
+
+  const textArea = document.createElement('textarea')
+  textArea.value = text
+  textArea.style.position = 'fixed'
+  textArea.style.opacity = '0'
+  document.body.appendChild(textArea)
+  textArea.select()
+  const copied = document.execCommand('copy')
+  textArea.remove()
+
+  if (!copied) {
+    throw new Error('The browser could not copy the share link.')
+  }
 }
 
 function getErrorMessage(error: unknown): string {
@@ -50,7 +72,12 @@ function App() {
   const [isLoadingMoreCatalog, setIsLoadingMoreCatalog] = useState(false)
   const [isDiagnosticsExpanded, setIsDiagnosticsExpanded] = useState(false)
   const [requestingRelativePaths, setRequestingRelativePaths] = useState<string[]>([])
+  const [sharingRelativePaths, setSharingRelativePaths] = useState<string[]>([])
+  const [copiedShareRelativePath, setCopiedShareRelativePath] = useState<string | null>(null)
+  const [shareError, setShareError] = useState<string | null>(null)
   const [isClearingDownloadRequests, setIsClearingDownloadRequests] = useState(false)
+  const [isUploadingFiles, setIsUploadingFiles] = useState(false)
+  const [uploadSummary, setUploadSummary] = useState<string | null>(null)
   const [cancellingRequestIds, setCancellingRequestIds] = useState<string[]>([])
   const hasLoadedStatusRef = useRef(false)
   const lastStatusFailureRef = useRef<string | null>(null)
@@ -61,6 +88,7 @@ function App() {
   const isCatalogRequestInFlightRef = useRef(false)
   const catalogLoadedPageCountRef = useRef(1)
   const browserDownloadsAwaitingCompletionRef = useRef(new Set<string>())
+  const shareCopyResetTimerRef = useRef<number | null>(null)
 
   const addFrontendLog = useCallback((level: string, message: string) => {
     setFrontendLogs((currentLogs) => [
@@ -403,6 +431,43 @@ function App() {
     void loadCatalogPage(selectedStorageNodeId, currentFolderPath, catalogNextCursor, true)
   }
 
+  const handleFileSelection = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    // Permit choosing the same photo again after it was renamed on the NAS or after a failed attempt.
+    event.target.value = ''
+
+    if (!selectedStorageNodeId || files.length === 0 || isUploadingFiles) {
+      return
+    }
+
+    const storageNodeId = selectedStorageNodeId
+    const targetFolderPath = currentFolderPath
+    setIsUploadingFiles(true)
+    setUploadSummary(null)
+
+    try {
+      const results = await uploadFiles(storageNodeId, targetFolderPath, files)
+      const uploadedResults = results.filter((result) => result.isUploaded)
+      const failedResults = results.filter((result) => !result.isUploaded)
+      const message = getUploadSummary(uploadedResults, failedResults)
+      setUploadSummary(message)
+      addFrontendLog(failedResults.length === 0 ? 'Information' : 'Warning', message)
+
+      if (uploadedResults.length > 0 &&
+          selectedStorageNodeId === storageNodeId &&
+          currentFolderPath === targetFolderPath) {
+        void refreshCatalog(storageNodeId, targetFolderPath)
+      }
+    } catch (error) {
+      const message = 'Could not upload the selected file' + (files.length === 1 ? '' : 's') + ': ' + getErrorMessage(error)
+      setUploadSummary(message)
+      console.error('Could not upload files to the current NAS folder.', error)
+      addFrontendLog('Error', message)
+    } finally {
+      setIsUploadingFiles(false)
+    }
+  }
+
   const handleDownload = async (entry: PublishedFileEntry) => {
     if (!selectedStorageNodeId) {
       return
@@ -443,6 +508,40 @@ function App() {
       addFrontendLog('Error', `Could not request ${entry.relativePath}: ${message}`)
     } finally {
       setRequestingRelativePaths((currentPaths) =>
+        currentPaths.filter((relativePath) => relativePath !== entry.relativePath))
+    }
+  }
+
+  const handleShare = async (entry: PublishedFileEntry) => {
+    if (!selectedStorageNodeId || !entry.isCached) {
+      return
+    }
+
+    setSharingRelativePaths((currentPaths) => [...currentPaths, entry.relativePath])
+    setShareError(null)
+
+    try {
+      const share = await createShareLink(selectedStorageNodeId, entry.relativePath)
+      await copyToClipboard(share.url)
+
+      if (shareCopyResetTimerRef.current !== null) {
+        window.clearTimeout(shareCopyResetTimerRef.current)
+      }
+
+      setCopiedShareRelativePath(entry.relativePath)
+      shareCopyResetTimerRef.current = window.setTimeout(() => {
+        setCopiedShareRelativePath(null)
+        shareCopyResetTimerRef.current = null
+      }, 3000)
+
+      addFrontendLog('Information', 'Created and copied an Adimari share link for ' + entry.relativePath + '.')
+    } catch (error) {
+      const message = 'Could not create a share link for ' + entry.relativePath + ': ' + getErrorMessage(error)
+      setShareError(message)
+      console.error('Could not create an Adimari share link.', error)
+      addFrontendLog('Error', message)
+    } finally {
+      setSharingRelativePaths((currentPaths) =>
         currentPaths.filter((relativePath) => relativePath !== entry.relativePath))
     }
   }
@@ -585,6 +684,27 @@ function App() {
               </span>
             </div>
 
+            <div className="upload-toolbar">
+              <label className={`upload-button ${isUploadingFiles ? 'disabled' : ''}`}>
+                <input
+                  type="file"
+                  multiple
+                  disabled={!selectedStorageNodeId || isUploadingFiles}
+                  onChange={(event) => void handleFileSelection(event)}
+                />
+                {isUploadingFiles ? 'Uploading files...' : 'Upload files to this folder'}
+              </label>
+              <span className="subtle">Choose multiple photos or files from this device.</span>
+            </div>
+
+            {uploadSummary && (
+              <p className="upload-summary" aria-live="polite">{uploadSummary}</p>
+            )}
+
+            {shareError && (
+              <p className="share-error" role="alert">{shareError}</p>
+            )}
+
             {catalogEntries.length === 0 ? (
               <p className="empty-state">
                 {isCatalogLoading ? 'Loading catalog...' : 'This folder has no published items.'}
@@ -636,14 +756,29 @@ function App() {
                           {entry.isDirectory ? (
                             '-'
                           ) : (
-                            <button
-                              type="button"
-                              className="download-button"
-                              disabled={requestingRelativePaths.includes(entry.relativePath)}
-                              onClick={() => void handleDownload(entry)}
-                            >
-                              {requestingRelativePaths.includes(entry.relativePath) ? 'Queuing...' : 'Download'}
-                            </button>
+                            <div className="entry-actions">
+                              <button
+                                type="button"
+                                className="download-button"
+                                disabled={requestingRelativePaths.includes(entry.relativePath)}
+                                onClick={() => void handleDownload(entry)}
+                              >
+                                {requestingRelativePaths.includes(entry.relativePath) ? 'Queuing...' : 'Download'}
+                              </button>
+                              <button
+                                type="button"
+                                className="share-button"
+                                disabled={!entry.isCached || sharingRelativePaths.includes(entry.relativePath)}
+                                title={entry.isCached
+                                  ? 'Create and copy a public Adimari share link'
+                                  : 'Share becomes available once the current file version has uploaded to S3'}
+                                onClick={() => void handleShare(entry)}
+                              >
+                                {sharingRelativePaths.includes(entry.relativePath)
+                                  ? 'Creating...'
+                                  : copiedShareRelativePath === entry.relativePath ? 'Copied!' : 'Share'}
+                              </button>
+                            </div>
                           )}
                         </td>
                       </tr>
@@ -900,6 +1035,21 @@ function formatTransferProgress(bytesTransferred: number | null, totalBytes: num
   }
 
   return `${formatFileSize(bytesTransferred)} / ${formatFileSize(totalBytes)}`
+}
+
+function getUploadSummary(uploadedResults: BrowserUploadResult[], failedResults: BrowserUploadResult[]): string {
+  if (failedResults.length === 0) {
+    return `Uploaded ${uploadedResults.length} file${uploadedResults.length === 1 ? '' : 's'} to this folder.`
+  }
+
+  const failedNames = failedResults.slice(0, 3).map((result) => result.fileName).join(', ')
+  const extraFailureCount = failedResults.length - 3
+  const failureDetails = failedNames + (extraFailureCount > 0 ? ` and ${extraFailureCount} more` : '')
+  const successfulDescription = uploadedResults.length === 0
+    ? 'No files were uploaded'
+    : `Uploaded ${uploadedResults.length} file${uploadedResults.length === 1 ? '' : 's'}`
+
+  return `${successfulDescription}; ${failedResults.length} failed (${failureDetails}).`
 }
 
 function isCancellable(status: PublishedDownloadRequest['status']): boolean {
