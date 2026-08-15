@@ -11,4 +11,5 @@ public sealed record PublishedFileEntry(
     long? SizeBytes,
     DateTimeOffset LastModifiedUtc,
     DateTimeOffset LastScannedUtc,
-    bool Exists);
+    bool Exists,
+    bool IsCached);

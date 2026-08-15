@@ -39,6 +39,23 @@ public sealed class DownloadRequestsController : ControllerBase
     }
 
     /// <summary>
+    /// Stops one queued or active connector transfer while retaining its request history as Cancelled.
+    /// </summary>
+    [HttpPost("{requestId}/cancel")]
+    [ProducesResponseType<PublishedDownloadRequest>(StatusCodes.Status200OK)]
+    [ProducesResponseType<string>(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<PublishedDownloadRequest>> Cancel(
+        string requestId,
+        CancellationToken cancellationToken)
+    {
+        var result = await _fileRequestService.CancelAsync(requestId, cancellationToken);
+
+        return result.IsCancelled
+            ? Ok(result.Request)
+            : Conflict(result.ErrorMessage);
+    }
+
+    /// <summary>
     /// Cancels local transfer work on a connected NAS node and removes its persisted request history.
     /// </summary>
     [HttpPost("reset")]

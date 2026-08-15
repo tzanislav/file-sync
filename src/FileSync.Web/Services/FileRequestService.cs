@@ -185,6 +185,92 @@ public sealed class FileRequestService
     }
 
     /// <summary>
+    /// Cancels one queued or active connector job and keeps the request in the history as Cancelled.
+    /// </summary>
+    public async Task<DownloadRequestCancellationResult> CancelAsync(
+        string requestId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(requestId))
+        {
+            return new DownloadRequestCancellationResult(false, "A request ID is required.", null);
+        }
+
+        var request = await _database.FileRequests.SingleOrDefaultAsync(
+            candidate => candidate.RequestId == requestId,
+            cancellationToken);
+
+        if (request is null)
+        {
+            return new DownloadRequestCancellationResult(false, "The download request no longer exists.", null);
+        }
+
+        if (request.Status == DownloadRequestStatus.Cancelled)
+        {
+            return new DownloadRequestCancellationResult(true, null, ToPublishedRequest(request));
+        }
+
+        if (request.Status is not (DownloadRequestStatus.Queued or DownloadRequestStatus.Uploading))
+        {
+            return new DownloadRequestCancellationResult(
+                false,
+                $"Only queued or uploading requests can be cancelled. This request is {request.Status}.",
+                null);
+        }
+
+        if (!_agentRegistry.TryGetConnectedConnectionId(request.StorageNodeId, out var connectionId))
+        {
+            return new DownloadRequestCancellationResult(
+                false,
+                "The NAS connector is not connected, so it cannot confirm the cancellation.",
+                null);
+        }
+
+        TransferJobCancellationAcknowledgement acknowledgement;
+
+        try
+        {
+            acknowledgement = await _agentHub.Clients.Client(connectionId)
+                .InvokeAsync<TransferJobCancellationAcknowledgement>(
+                    "CancelTransferJob",
+                    new TransferJobCancellationMessage(request.RequestId),
+                    cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            LogError(exception, $"Cancellation for download request {request.RequestId} could not reach NAS node {request.StorageNodeId}.");
+            return new DownloadRequestCancellationResult(
+                false,
+                $"The NAS connector did not confirm the cancellation: {exception.Message}",
+                null);
+        }
+
+        if (!acknowledgement.IsCancelled)
+        {
+            return new DownloadRequestCancellationResult(
+                false,
+                "The NAS connector no longer has a queued or active job for this request.",
+                null);
+        }
+
+        request.Status = DownloadRequestStatus.Cancelled;
+        request.CompletedUtc = acknowledgement.CancelledUtc.UtcDateTime;
+        request.FailureMessage = "Cancelled by user.";
+        await _database.SaveChangesAsync(cancellationToken);
+
+        var cancellationDescription = acknowledgement.ActiveJobCancellationRequested
+            ? "An active upload was asked to stop."
+            : "The queued upload was removed.";
+        LogInformation($"Download request {request.RequestId} was cancelled. {cancellationDescription}");
+
+        return new DownloadRequestCancellationResult(true, null, ToPublishedRequest(request));
+    }
+
+    /// <summary>
     /// Tells a connected NAS connector to stop its transfer work, then removes this node's
     /// persisted request history. The database is left unchanged if the connector cannot confirm.
     /// </summary>
@@ -277,6 +363,17 @@ public sealed class FileRequestService
                 DateTimeOffset.UtcNow);
         }
 
+        if (request.Status == DownloadRequestStatus.Cancelled)
+        {
+            // A cancellation can race with an Uploading or Ready message already in flight.
+            // Keep the user's explicit cancellation as the terminal web-visible state.
+            LogInformation($"Ignoring {progress.State} progress for cancelled download request {progress.RequestId}.");
+            return new DownloadRequestProgressAcknowledgement(
+                progress.RequestId,
+                progress.State,
+                DateTimeOffset.UtcNow);
+        }
+
         switch (progress.State)
         {
             case DownloadRequestProgressState.Uploading:
@@ -326,13 +423,15 @@ public sealed class FileRequestService
             return null;
         }
 
+        var expectedObjectKey = _s3Options.BuildObjectKey(fileEntry.StorageNodeId, fileEntry.RelativePath);
+
         return await _database.FileRequests
             .AsNoTracking()
             .Where(request =>
                 request.StorageNodeId == fileEntry.StorageNodeId &&
                 request.RelativePath == fileEntry.RelativePath &&
                 request.Status == DownloadRequestStatus.Ready &&
-                request.ObjectKey == _s3Options.BuildObjectKey(fileEntry.StorageNodeId, fileEntry.RelativePath) &&
+                request.ObjectKey == expectedObjectKey &&
                 request.SourceSizeBytes == fileEntry.SizeBytes &&
                 request.SourceLastModifiedUtc == fileEntry.LastModifiedUtc)
             .OrderByDescending(request => request.CompletedUtc)

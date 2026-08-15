@@ -1,6 +1,8 @@
+using FileSync.Web.Configuration;
 using FileSync.Web.Data;
 using FileSync.Web.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace FileSync.Web.Services;
 
@@ -10,10 +12,14 @@ namespace FileSync.Web.Services;
 public sealed class FileCatalogService
 {
     private readonly FileSyncDbContext _database;
+    private readonly S3Options _s3Options;
 
-    public FileCatalogService(FileSyncDbContext database)
+    public FileCatalogService(
+        FileSyncDbContext database,
+        IOptions<S3Options> s3Options)
     {
         _database = database;
+        _s3Options = s3Options.Value;
     }
 
     /// <summary>
@@ -23,6 +29,10 @@ public sealed class FileCatalogService
         string storageNodeId,
         CancellationToken cancellationToken)
     {
+        // The connector stores the current version at this stable path. The remaining
+        // relative path is concatenated in the database query for each catalog entry.
+        var currentObjectKeyPrefix = _s3Options.BuildObjectKeyPrefix(storageNodeId);
+
         return await _database.FileEntries
             .AsNoTracking()
             .Where(entry => entry.StorageNodeId == storageNodeId && entry.Exists)
@@ -35,7 +45,16 @@ public sealed class FileCatalogService
                 entry.SizeBytes,
                 new DateTimeOffset(entry.LastModifiedUtc, TimeSpan.Zero),
                 new DateTimeOffset(entry.LastScannedUtc, TimeSpan.Zero),
-                entry.Exists))
+                entry.Exists,
+                !entry.IsDirectory &&
+                entry.SizeBytes != null &&
+                _database.FileRequests.Any(request =>
+                    request.StorageNodeId == entry.StorageNodeId &&
+                    request.RelativePath == entry.RelativePath &&
+                    request.Status == DownloadRequestStatus.Ready &&
+                    request.ObjectKey == currentObjectKeyPrefix + entry.RelativePath &&
+                    request.SourceSizeBytes == entry.SizeBytes &&
+                    request.SourceLastModifiedUtc == entry.LastModifiedUtc)))
             .ToListAsync(cancellationToken);
     }
 }

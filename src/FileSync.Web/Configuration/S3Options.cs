@@ -18,20 +18,22 @@ public sealed class S3Options
     public string KeyPrefix { get; set; } = string.Empty;
 
     /// <summary>
+    /// Builds the stable object-key prefix for one NAS storage node.
+    /// </summary>
+    public string BuildObjectKeyPrefix(string storageNodeId)
+    {
+        var normalizedPrefix = KeyPrefix.Trim().Trim('/');
+
+        return string.IsNullOrWhiteSpace(normalizedPrefix)
+            ? $"{storageNodeId}/"
+            : $"{normalizedPrefix}/{storageNodeId}/";
+    }
+
+    /// <summary>
     /// Builds the stable, human-readable object key used by the NAS connector.
     /// </summary>
     public string BuildObjectKey(string storageNodeId, string relativePath)
     {
-        var keyParts = new List<string>();
-        var normalizedPrefix = KeyPrefix.Trim().Trim('/');
-
-        if (!string.IsNullOrWhiteSpace(normalizedPrefix))
-        {
-            keyParts.Add(normalizedPrefix);
-        }
-
-        keyParts.Add(storageNodeId);
-        keyParts.Add(relativePath.TrimStart('/'));
-        return string.Join('/', keyParts);
+        return $"{BuildObjectKeyPrefix(storageNodeId)}{relativePath.TrimStart('/')}";
     }
 }

@@ -119,7 +119,7 @@ The agent must not use one shared worker queue for every operation. A large file
 | Lane | Example jobs | Initial concurrency | Reason |
 | --- | --- | --- | --- |
 | Interactive | Thumbnail generation, file metadata lookup, folder refresh | 2 workers | Keeps UI-triggered, short work responsive. |
-| Transfer | S3 upload, direct file streaming | 1 worker | Prevents several large transfers from overwhelming the NAS or internet link. |
+| Transfer | S3 upload, direct file streaming | 2 workers by default, configurable | Lets one large upload run alongside another request while keeping a deliberate NAS/internet limit. |
 | Inventory | Initial scan, periodic reconciliation, filesystem-change processing | 1 worker | Serializes inventory updates and keeps scans separate from user requests. |
 
 Each lane can be implemented with its own bounded .NET `Channel<TJob>` and a fixed number of long-running background workers. The queue capacity should be configurable and finite, so the agent does not keep accepting unlimited work into memory.

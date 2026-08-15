@@ -10,7 +10,6 @@ public sealed record DownloadRequestProgressMessage(
     long? BytesTransferred,
     long? TotalBytes,
     string? ObjectKey,
-    string? DeliveryUrl,
     string? FailureMessage,
     long? SourceSizeBytes,
     DateTimeOffset? SourceLastModifiedUtc);

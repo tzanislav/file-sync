@@ -26,9 +26,10 @@ export interface PublishedFileEntry {
   lastModifiedUtc: string
   lastScannedUtc: string
   exists: boolean
+  isCached: boolean
 }
 
-export type DownloadRequestStatus = 'Requested' | 'Accepted' | 'Queued' | 'Uploading' | 'Ready' | 'Failed'
+export type DownloadRequestStatus = 'Requested' | 'Accepted' | 'Queued' | 'Uploading' | 'Ready' | 'Failed' | 'Cancelled'
 
 export interface PublishedDownloadRequest {
   requestId: string

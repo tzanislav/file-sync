@@ -217,6 +217,20 @@ th {
   padding: 0.4rem 0.65rem;
 }
 
+.cancel-button {
+  background: #7f1d1d;
+  border-color: #b91c1c;
+  font-size: 0.85rem;
+  padding: 0.4rem 0.65rem;
+}
+
+.cache-indicator {
+  color: #86efac;
+  cursor: help;
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
 .status {
   border-radius: 999px;
   display: inline-block;
@@ -249,6 +263,11 @@ th {
 .status.ready {
   background: #14532d;
   color: #bbf7d0;
+}
+
+.status.cancelled {
+  background: #4b5563;
+  color: #e5e7eb;
 }
 
 .status.requested,

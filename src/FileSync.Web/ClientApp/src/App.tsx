@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  cancelDownloadRequest,
   clearDownloadRequests,
   createDownloadRequest,
   getAgents,
@@ -37,6 +38,7 @@ function App() {
   const [isCatalogLoading, setIsCatalogLoading] = useState(false)
   const [requestingRelativePaths, setRequestingRelativePaths] = useState<string[]>([])
   const [isClearingDownloadRequests, setIsClearingDownloadRequests] = useState(false)
+  const [cancellingRequestIds, setCancellingRequestIds] = useState<string[]>([])
   const hasLoadedStatusRef = useRef(false)
   const lastStatusFailureRef = useRef<string | null>(null)
   const lastCatalogFailureRef = useRef<string | null>(null)
@@ -204,9 +206,10 @@ function App() {
         browserDownloadsAwaitingCompletionRef.current.delete(request.requestId)
         startBrowserDownload(getDownloadUrl(request.requestId), request.fileName)
         addFrontendLog('Information', 'S3 upload completed and the browser download started for ' + request.relativePath + '.')
-      } else if (request.status === 'Failed') {
+      } else if (request.status === 'Failed' || request.status === 'Cancelled') {
         browserDownloadsAwaitingCompletionRef.current.delete(request.requestId)
-        addFrontendLog('Warning', 'The browser download was not started because delivery failed for ' + request.relativePath + '.')
+        const reason = request.status === 'Cancelled' ? 'was cancelled' : 'failed'
+        addFrontendLog('Warning', 'The browser download was not started because delivery ' + reason + ' for ' + request.relativePath + '.')
       }
     }
   }, [addFrontendLog, downloadRequests])
@@ -307,6 +310,30 @@ function App() {
     }
   }
 
+  const handleCancelDownloadRequest = async (request: PublishedDownloadRequest) => {
+    setCancellingRequestIds((currentIds) => [...currentIds, request.requestId])
+
+    try {
+      const cancelledRequest = await cancelDownloadRequest(request.requestId)
+      setDownloadRequests((currentRequests) => currentRequests.map((currentRequest) =>
+        currentRequest.requestId === cancelledRequest.requestId ? cancelledRequest : currentRequest))
+      browserDownloadsAwaitingCompletionRef.current.delete(request.requestId)
+      setDownloadRequestError(null)
+
+      const message = 'Cancelled ' + request.relativePath +
+        (request.status === 'Uploading' ? '; the active upload was asked to stop.' : '; the queued upload was removed.')
+      console.info(message)
+      addFrontendLog('Information', message)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The upload cancellation failed.'
+      setDownloadRequestError(message)
+      console.error('Could not cancel download request ' + request.requestId + '.', error)
+      addFrontendLog('Error', 'Could not cancel ' + request.relativePath + ': ' + message)
+    } finally {
+      setCancellingRequestIds((currentIds) => currentIds.filter((requestId) => requestId !== request.requestId))
+    }
+  }
+
   return (
     <main>
       <header>
@@ -397,6 +424,7 @@ function App() {
                       <th>Type</th>
                       <th>Size</th>
                       <th>Modified UTC</th>
+                      <th>Cache</th>
                       <th>Action</th>
                     </tr>
                   </thead>
@@ -419,6 +447,17 @@ function App() {
                         <td>{entry.isDirectory ? 'Folder' : 'File'}</td>
                         <td>{entry.isDirectory ? '-' : formatFileSize(entry.sizeBytes)}</td>
                         <td>{formatUtc(entry.lastModifiedUtc)}</td>
+                        <td>
+                          {!entry.isDirectory && entry.isCached ? (
+                            <span
+                              className="cache-indicator"
+                              title="Current S3 cache available"
+                              aria-label="Current S3 cache available"
+                            >
+                              ●
+                            </span>
+                          ) : '-'}
+                        </td>
                         <td>
                           {entry.isDirectory ? (
                             '-'
@@ -481,6 +520,7 @@ function App() {
                   <th>Connector job</th>
                   <th>Transfer</th>
                   <th>Object</th>
+                  <th>Action</th>
                   <th>Details</th>
                 </tr>
               </thead>
@@ -497,6 +537,18 @@ function App() {
                       ) : (
                         request.objectKey ?? '-'
                       )}
+                    </td>
+                    <td>
+                      {isCancellable(request.status) ? (
+                        <button
+                          type="button"
+                          className="cancel-button"
+                          disabled={isClearingDownloadRequests || cancellingRequestIds.includes(request.requestId)}
+                          onClick={() => void handleCancelDownloadRequest(request)}
+                        >
+                          {cancellingRequestIds.includes(request.requestId) ? 'Cancelling...' : 'Cancel'}
+                        </button>
+                      ) : '-'}
                     </td>
                     <td>{request.failureMessage ?? '-'}</td>
                   </tr>
@@ -642,6 +694,10 @@ function formatTransferProgress(bytesTransferred: number | null, totalBytes: num
   }
 
   return `${formatFileSize(bytesTransferred)} / ${formatFileSize(totalBytes)}`
+}
+
+function isCancellable(status: PublishedDownloadRequest['status']): boolean {
+  return status === 'Queued' || status === 'Uploading'
 }
 
 function formatUtc(timestamp: string | null): string {

@@ -42,6 +42,10 @@ export function clearDownloadRequests(storageNodeId: string): Promise<DownloadRe
   })
 }
 
+export function cancelDownloadRequest(requestId: string): Promise<PublishedDownloadRequest> {
+  return postJson<PublishedDownloadRequest>(`/api/download-requests/${encodeURIComponent(requestId)}/cancel`, {})
+}
+
 export function getDownloadUrl(requestId: string): string {
   return apiBaseUrl + '/api/downloads/' + encodeURIComponent(requestId)
 }

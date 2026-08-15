@@ -10,5 +10,6 @@ public enum DownloadRequestStatus
     Queued,
     Uploading,
     Ready,
-    Failed
+    Failed,
+    Cancelled
 }

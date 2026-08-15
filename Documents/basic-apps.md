@@ -295,7 +295,13 @@ The web app's **Clear queue and request history** control is a coordinated reset
 
 When **Download** is selected, the web backend compares the current inventory file size and last-modified UTC value with the source values saved when an earlier upload completed. A matching Ready record is reused immediately; otherwise the connector uploads the file. The connector rejects a just-finished upload if the NAS file changed while it was being read, so that object is not reused. The web backend then reads the completed S3 object and streams it to the browser as an attachment.
 
-The connector now has one dedicated transfer worker, separate from its inventory worker. It takes queued download jobs in first-in, first-out order and performs this flow:
+The file explorer shows a green dot in its **Cache** column when that same current-version check finds a reusable S3 object. Folders and files without a matching completed upload show `-`; the dot is informational and does not replace the **Download** action.
+
+Queued and active uploads show a **Cancel** button in the delivery-jobs table. Cancelling a queued item removes its persisted connector job. Cancelling an active upload removes its restartable job record and signals the S3 transfer to stop; the web request remains in the history with state `Cancelled`. Late connector progress messages are ignored so a cancellation cannot turn back into `Uploading` or `Ready`.
+
+During an active S3 upload, the connector sends the current transferred-byte count to the web backend no more often than every two seconds. The React app's regular request refresh displays that progress as `transferred / total`; it does not wait for the upload to finish.
+
+The connector now has a configurable transfer-worker pool, separate from its inventory worker. Its default is two simultaneous S3 uploads (`Transfer:MaxConcurrentUploads`), so one large file does not prevent a different file from starting. It claims queued download jobs in first-in, first-out order up to that configured limit and performs this flow for each job:
 
 1. Resolve the requested relative path against the connector's current target folder and check that it still exists.
 2. Send `Uploading` to the web backend, including the file's total byte count.
@@ -305,4 +311,8 @@ The connector now has one dedicated transfer worker, separate from its inventory
 
 The web database and React request list display `Uploading`, `Ready`, and `Failed`. The connector dashboard displays the active upload's file and byte counts alongside the queue depth and most recent object key.
 
-S3 settings are read from the connector's ignored `appsettings.Local.json` `S3` section. Standard process-environment fallbacks named `FILE_SERVER_AWS_ACCESS_KEY_ID`, `FILE_SERVER_AWS_SECRET_ACCESS_KEY`, `FILE_SERVER_AWS_REGION`, `FILE_SERVER_BUCKET_NAME`, `FILE_SERVER_S3_PREFIX`, and `FILE_SERVER_PUBLIC_BASE_URL` are also supported. The connector does not automatically read a `.env` file.
+### Persistent transfer queue
+
+The connector now writes accepted jobs to its own SQLite database before the S3 worker can claim them. An upload interrupted by a connector restart is returned to the queued state at startup. S3 failures retry after the configured delay until the configured maximum attempt count is reached; only then does the request become Failed in the web app. The local dashboard exposes the database path and active attempt count. Queue reset removes queued rows from this database and cancels an active upload.
+
+S3 settings are read from the connector's ignored `appsettings.Local.json` `S3` section. Standard process-environment fallbacks named `FILE_SERVER_AWS_ACCESS_KEY_ID`, `FILE_SERVER_AWS_SECRET_ACCESS_KEY`, `FILE_SERVER_AWS_REGION`, `FILE_SERVER_BUCKET_NAME`, and `FILE_SERVER_S3_PREFIX` are also supported. The connector does not automatically read a `.env` file.
