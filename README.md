@@ -2,6 +2,11 @@
 
 The backend and browser application that accepts NAS connector connections and displays their status.
 
+## API documentation
+
+- [File Sync Coordinator API specs](<Documents/File Manager API specs.md>) documents the browser file-manager API, Coordinator startup requirements, SignalR connector protocol, and operational endpoints.
+- [Local Connector API specs](<Documents/Local Connector API specs.md>) documents the sibling NAS connector's loopback dashboard, setup/configuration API, local status models, and outbound Coordinator connection.
+
 ## Current scope
 
 The basic web backend hosts the SignalR hub at `http://localhost:5000/hubs/agent`. It keeps connected NAS Agents in memory and exposes them through `GET /api/agents`.
